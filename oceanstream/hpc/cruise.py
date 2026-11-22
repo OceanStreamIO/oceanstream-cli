@@ -60,12 +60,15 @@ class RunConfig:
     parallel: int = 0                # 0 = as many as cores and memory allow
     step_mem_gb: int = 0
     batch: int = 6                   # array mode
+    days_per_job: int = 0            # node mode: days per whole-node job; 0 = all at once
     array_limit: int = 0             # array mode; 0 = the batch size
     dask_workers: int = 1
     # [pipeline]
     preset: str = ""
+    preset_file: Path | None = None  # the cruise's own preset TOML, used under the key *preset*
     pipeline_args: list[str] = field(default_factory=list)
     cal_params_file: Path | None = None  # shipped and passed as --cal-params-file
+    ctd_file: Path | None = None     # water columns (CCHDO netCDF), shipped, passed as --ctd-file
     # [output]
     container: str = ""
     dest: str = ""
@@ -116,19 +119,42 @@ class RunConfig:
             qos=job.get("qos", ""), day_memory_gb=float(job.get("day_memory_gb", 30)),
             parallel=int(job.get("parallel", 0)), step_mem_gb=int(job.get("step_mem_gb", 0)),
             batch=int(job.get("batch", 6)), array_limit=int(job.get("array_limit", 0)),
+            days_per_job=int(job.get("days_per_job", 0)),
             dask_workers=int(job.get("dask_workers", 1)),
             preset=pipe.get("preset", ""), pipeline_args=[str(a) for a in pipe.get("args", [])],
+            preset_file=campaign_dir / pipe["preset_file"] if pipe.get("preset_file") else None,
             cal_params_file=campaign_dir / pipe["cal_params_file"] if pipe.get("cal_params_file")
             else None,
+            ctd_file=campaign_dir / pipe["ctd_file"] if pipe.get("ctd_file") else None,
             container=out.get("container", "") or cruise, dest=out.get("dest", ""),
         )
         if cfg.mode not in ("node", "array"):
             raise HpcError(f"{path}: job.mode must be 'node' or 'array', not {cfg.mode!r}")
-        if cfg.cal_params_file and not cfg.cal_params_file.is_file():
-            raise HpcError(f"{path}: pipeline.cal_params_file {cfg.cal_params_file} not found.")
-        if cfg.cal_params_file and "--cal-params-file" in cfg.pipeline_args:
-            raise HpcError(f"{path}: give the calibration as pipeline.cal_params_file only.")
+        cfg.check(path)
         return cfg
+
+    def check(self, path: Path) -> None:
+        """Refuse settings the cluster cannot run, with the way to say them instead."""
+        args = set(self.pipeline_args)
+        for name, given, flags in (
+                ("cal_params_file", self.cal_params_file, ("--cal-params-file",)),
+                ("ctd_file", self.ctd_file, ("--ctd-file",)),
+                ("preset_file", self.preset_file, ("--denoise-config", "--preset-key"))):
+            if given and not given.is_file():
+                raise HpcError(f"{path}: pipeline.{name} {given} not found.")
+            if given and args & set(flags):
+                raise HpcError(f"{path}: give {' and '.join(flags)} as pipeline.{name} only.")
+        if self.preset_file and not self.preset:
+            raise HpcError(f"{path}: pipeline.preset_file needs pipeline.preset, the key it is "
+                           "used under (e.g. the Denoise Lab preset's name).")
+        if "--water-from-globe" in args:
+            raise HpcError(
+                f"{path}: the cluster cannot reach the globe, so --water-from-globe would fail "
+                "on every day. Fetch the water columns where this command runs (the globe's "
+                "POST /api/env/track?format=cchdo over the cruise's hourly track) and give the "
+                "file as pipeline.ctd_file; docs/hpc-campaigns.md shows how.")
+        if self.days_per_job < 0:
+            raise HpcError(f"{path}: job.days_per_job must be 0 (all days) or more.")
 
 
 def _campaign_id(campaign_dir: Path) -> str:
@@ -211,6 +237,9 @@ def preset_spec(cluster: Cluster, cfg: RunConfig) -> tuple[str, str]:
     """Ship the preset to the cluster; returns (remote path, key)."""
     if not cfg.preset:
         return "", ""
+    if cfg.preset_file:
+        text = cfg.preset_file.read_text(encoding="utf-8")
+        return slurm.ship_preset(cluster, str(cfg.preset_file), text, cruise=cfg.cruise), cfg.preset
     path = PRESETS_DIR / f"{cfg.preset}.toml"
     if not path.is_file():
         raise HpcError(f"No preset {cfg.preset!r} in {PRESETS_DIR}.")
@@ -225,12 +254,22 @@ def calibration_spec(cluster: Cluster, cfg: RunConfig) -> str:
                                   cfg.cal_params_file.read_text(encoding="utf-8"))
 
 
-def job_spec(cluster: Cluster, cfg: RunConfig, days: list[str], preset: tuple[str, str],
-             calibration: str = "") -> slurm.JobSpec:
+def casts_spec(cluster: Cluster, cfg: RunConfig) -> str:
+    """Ship the water columns to the cluster; returns their path there ('' if none)."""
+    if not cfg.ctd_file:
+        return ""
+    return slurm.ship_casts(cluster, cfg.cruise, str(cfg.ctd_file), cfg.ctd_file.read_bytes())
+
+
+def job_spec(cluster: Cluster, cfg: RunConfig, days: list[str],  # noqa: PLR0913
+             preset: tuple[str, str], calibration: str = "", *,
+             casts: str = "") -> slurm.JobSpec:
     site = cluster.site
     args = list(cfg.pipeline_args)
     if calibration:
         args += ["--cal-params-file", calibration]
+    if casts:
+        args += ["--ctd-file", casts]
     if cfg.gps and "--gps-dir" not in args:
         args += ["--gps-dir", f"{site.gps_dir}/{cfg.cruise}"]
     # The staging window follows a wrong clock; the pipeline has to correct the ping times too.
@@ -261,6 +300,7 @@ class _Run:
         self.metrics: dict[str, Any] = {}
         self.preset: tuple[str, str] = ("", "")
         self.calibration = ""
+        self.casts = ""
 
     def resume(self, group: list[str]) -> list[str]:
         """Push days processed before a restart; returns the days still to process."""
@@ -284,7 +324,7 @@ class _Run:
         """One job for *days*; then free their raw input and push what finished."""
         cluster, cfg = self.cluster, self.cfg
         job = slurm.build(cluster.site, job_spec(cluster, cfg, days, self.preset,
-                                                 self.calibration))
+                                                 self.calibration, casts=self.casts))
         staging.clear_markers(cluster, cfg.container, days)
         jobid = slurm.submit(cluster, job)
         ok(f"Submitted job {jobid} ({job.name}, {len(days)} days)")
@@ -326,9 +366,11 @@ class _Run:
         cfg = self.cfg
         self.preset = preset_spec(self.cluster, cfg)
         self.calibration = calibration_spec(self.cluster, cfg)
+        self.casts = casts_spec(self.cluster, cfg)
         if cfg.gps:
             staging.stage_gps(self.cluster, cfg.cruise, cfg.gps_uri)
-        size = len(pending) if cfg.mode == "node" else cfg.batch
+        # Node mode: a cruise too big for scratch at once runs as several whole-node jobs.
+        size = (cfg.days_per_job or len(pending)) if cfg.mode == "node" else cfg.batch
         groups = [pending[i:i + size] for i in range(0, len(pending), size)]
         for n, group in enumerate(groups, 1):
             log(f"Batch {n}/{len(groups)}: {len(group)} day(s), {group[0]} to {group[-1]}")
@@ -349,9 +391,14 @@ def run_cruise(cluster: Cluster, campaign_dir: Path, *, dry_run: bool = False,
     log(f"{cfg.cruise}: {len(pending)} of {len(cfg.days)} days to process ({cfg.mode} mode); "
         f"state in {state.path}")
     if dry_run:
-        preset = (f"<{cfg.preset}.toml>", cfg.preset) if cfg.preset else ("", "")
+        name = cfg.preset_file.name if cfg.preset_file else f"{cfg.preset}.toml"
+        preset = (f"<{name}>", cfg.preset) if cfg.preset else ("", "")
         calibration = f"<{cfg.cal_params_file.name}>" if cfg.cal_params_file else ""
-        spec = job_spec(cluster, cfg, pending or cfg.days, preset, calibration)
+        casts = f"<{cfg.ctd_file.name}>" if cfg.ctd_file else ""
+        group = pending or cfg.days
+        if cfg.mode == "node" and cfg.days_per_job:
+            group = group[:cfg.days_per_job]
+        spec = job_spec(cluster, cfg, group, preset, calibration, casts=casts)
         return {"days": pending, "script": slurm.build(cluster.site, spec).script}
     run = _Run(cluster, cfg, state)
     if pending:

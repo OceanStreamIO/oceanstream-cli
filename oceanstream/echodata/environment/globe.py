@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import pandas as pd
+    import xarray as xr
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +84,50 @@ class TrackCasts:
 
     def describe(self, url: str) -> str:
         """One line for the Sv store's ``environment`` attribute."""
-        n = sum(self.kinds.values())
-        parts = ", ".join(f"{count} {kind}" for kind, count in self.kinds.items() if count)
-        return (
-            f"Sound speed and absorption from {n} water columns along the track from the "
-            f"OceanStream globe ({url}/api/env/track, {self.source}; {parts}); Mackenzie "
-            "(1981) sound speed and Francois-Garrison (1982) absorption, pH 8.0"
+        return _describe(f"{url}/api/env/track", self.source, self.kinds)
+
+
+def _describe(where: str, source: str, kinds: dict[str, int]) -> str:
+    n = sum(kinds.values())
+    parts = ", ".join(f"{count} {kind}" for kind, count in kinds.items() if count)
+    return (
+        f"Sound speed and absorption from {n} water columns along the track from the "
+        f"OceanStream globe ({where}, {source}; {parts}); Mackenzie (1981) sound speed and "
+        "Francois-Garrison (1982) absorption, pH 8.0"
+    )
+
+
+def _kinds(casts: xr.Dataset) -> dict[str, int]:
+    """Columns per ``cast_source`` kind in a globe casts Dataset."""
+    kinds = dict.fromkeys(CAST_KINDS.values(), 0)
+    if "cast_source" not in casts:
+        kinds["model"] = int(casts.sizes["N_PROF"])
+        return kinds
+    flags = casts["cast_source"].values
+    for flag, count in zip(*np.unique(flags, return_counts=True), strict=True):
+        kinds[CAST_KINDS.get(int(flag), f"kind {int(flag)}")] = int(count)
+    return kinds
+
+
+def casts_file_note(path: str | Path, start: np.datetime64, end: np.datetime64) -> str:
+    """The Sv note for a globe casts file given as ``--ctd-file``; '' for any other file.
+
+    Where the pipeline cannot reach the globe (MareNostrum 5), the columns are fetched
+    beforehand, for a whole cruise, and passed as a file. The note counts the columns from
+    *start* to *end*, the ones the day's pings are interpolated between.
+    """
+    import xarray as xr  # noqa: PLC0415
+
+    with xr.open_dataset(path) as casts:
+        if "/api/env/track" not in str(casts.attrs.get("title", "")):
+            return ""
+        times = casts["time"].values
+        day = casts.isel(N_PROF=np.flatnonzero((times >= start) & (times <= end)))
+        name = getattr(path, "name", str(path).rsplit("/", 1)[-1])
+        return _describe(
+            f"{name}, fetched from /api/env/track before the run",
+            str(casts.attrs.get("source", "")),
+            _kinds(day),
         )
 
 
@@ -204,13 +243,6 @@ def track_casts(fixes: pd.DataFrame, path: Path, settings: GlobeSettings) -> Tra
     with xr.open_dataset(path) as casts:
         if not casts.sizes.get("N_PROF"):
             raise GlobeError(f"the globe returned no water columns for {len(points)} positions")
-        kinds = dict.fromkeys(CAST_KINDS.values(), 0)
-        if "cast_source" in casts:
-            for flag, count in zip(
-                *np.unique(casts["cast_source"].values, return_counts=True), strict=True
-            ):
-                kinds[CAST_KINDS.get(int(flag), f"kind {int(flag)}")] = int(count)
-        else:
-            kinds["model"] = int(casts.sizes["N_PROF"])
+        kinds = _kinds(casts)
         source = str(casts.attrs.get("source", model))
     return TrackCasts(path=path, model=model, source=source, kinds=kinds)

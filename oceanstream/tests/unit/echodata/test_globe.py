@@ -40,7 +40,10 @@ def fixes(start="2023-10-09T00:00", minutes=180, lat=0.03, lon=-165.98):
     )
 
 
-def casts_file(points, kinds=None) -> bytes:
+GLOBE_TITLE = "Model casts along a track, with in-situ profiles (globe /api/env/track)"
+
+
+def casts_file(points, kinds=None, title=None) -> bytes:
     """A casts file laid out as the globe's ``format=cchdo``: warm above 100 dbar, 5 °C below."""
     n, pressure = len(points), np.arange(0.0, 1500.0, 10.0)
     temp = np.where(pressure < MIXED_DBAR, 28.0, 5.0)
@@ -60,7 +63,13 @@ def casts_file(points, kinds=None) -> bytes:
     )
     if kinds is not None:
         ds["cast_source"] = (("N_PROF",), np.array(kinds, np.int8))
+    if title is not None:
+        ds.attrs["title"] = title
     return ds.to_netcdf()
+
+
+def day_points(day="2023-10-09"):
+    return [{"time": f"{day}T{h:02d}:30:00Z", "lat": 0.03, "lon": -166.0} for h in range(24)]
 
 
 class FakeGlobe:
@@ -168,6 +177,31 @@ class TestTrackCasts:
             globe.GlobeSettings(model="hycom")
 
 
+class TestCastsFileNote:
+    """A cruise's columns fetched beforehand (for MareNostrum 5) and given as --ctd-file."""
+
+    def test_counts_the_columns_of_the_stretch(self, tmp_path):
+        points = day_points("2023-10-08") + day_points("2023-10-09") + day_points("2023-10-10")
+        kinds = [1] * len(points)
+        kinds[24 + 5] = 2  # 2023-10-09 05:30: a measured profile
+        path = tmp_path / "cruise-casts.nc"
+        path.write_bytes(casts_file(points, kinds, title=GLOBE_TITLE))
+        note = globe.casts_file_note(
+            path, np.datetime64("2023-10-09T00:00"), np.datetime64("2023-10-09T23:59")
+        )
+        assert note.startswith("Sound speed and absorption from 24 water columns")
+        assert "cruise-casts.nc, fetched from /api/env/track before the run" in note
+        assert "23 model corrected by nearby profiles, 1 measured profile" in note
+
+    def test_other_casts_files_get_no_note(self, tmp_path):
+        path = tmp_path / "ctd.nc"
+        path.write_bytes(casts_file(day_points()))
+        assert (
+            globe.casts_file_note(path, np.datetime64("2023-10-09"), np.datetime64("2023-10-10"))
+            == ""
+        )
+
+
 class TestRequest:
     def test_retries_what_is_refused_for_the_moment(self, monkeypatch, tmp_path):
         server = FakeGlobe(refuse=2)
@@ -254,3 +288,21 @@ class TestPipeline:
         )
         pfr._globe_casts(cfg, ed, str(tmp_path / "x.zarr"), None)
         assert len(json.loads(fake.requests[-1].data)["points"]) == 1
+
+    def test_a_globe_file_given_as_ctd_file_is_named_as_the_globe(self, pfr, tmp_path):
+        path = tmp_path / "casts.nc"
+        path.write_bytes(casts_file(day_points(), [1] * 24, title=GLOBE_TITLE))
+        cfg = pfr.PipelineConfig()
+        cfg.raw.ctd_file = str(path)
+        pings = pd.date_range("2023-10-09T10:00", "2023-10-09T11:30", freq="10s")
+        beam = xr.Dataset(
+            {
+                "frequency_nominal": (("channel",), [38000.0]),
+                "sample_interval": (("channel", "ping_time"), np.full((1, pings.size), 1e-4)),
+            },
+            coords={"ping_time": pings, "range_sample": np.arange(1000), "channel": ["a"]},
+        )
+        profiles, note = pfr._load_ctd(cfg, {"Sonar/Beam_group1": beam})
+        assert profiles.time.size == 24  # noqa: PLR2004 - the whole file is loaded
+        assert note.startswith("Sound speed and absorption from 4 water columns")
+        assert "casts.nc, fetched from /api/env/track before the run" in note

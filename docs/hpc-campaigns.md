@@ -92,17 +92,24 @@ day_memory_gb = 30                # peak per day, from the EDITO test
 walltime = "12:00:00"
 # parallel = 0                    # days at once; 0 = as many as cores and memory allow
 # step_mem_gb = 0                 # cap each day's memory where the site allows --mem on steps
+# days_per_job = 0                # node mode: whole-node jobs of this many days, one after another; 0 = every day in one job
 
 [pipeline]
 preset = "research-vessel-open-ocean-ryan-short"
 args = ["--encode-mode", "power", "--depth-offset", "5", "..."]
 # cal_params_file = "calibration.xml"  # in the campaign directory; copied to the cluster, passed as --cal-params-file
+# preset_file = "tpos-sd-2023.toml"    # the cruise's own preset (e.g. a Denoise Lab preset), used under the key `preset` instead of the library's
+# ctd_file = "casts.nc"                # water columns in CCHDO's CTD layout (CTD casts, or the globe's); copied to the cluster, passed as --ctd-file
 
 [output]
 dest = "hpc/products/SE2204"
 ```
 
 When the raw files carry the wrong gains (factory values, or values that change during the cruise), write the calibration as a `<calibration><case kHz= g= SA="<pulse µs>:<dB>"/></calibration>` file (the format `--cal-params-file` reads) into the campaign directory and name it in `pipeline.cal_params_file`; the EDITO test takes the same file through `CAL_S3_KEY`. The NCEI calibration folders hold Simrad's calibration XMLs, whose `CalibrationResults` give the gain and Sa correction for one pulse each.
+
+A cruise whose raw data does not fit scratch at once runs with `job.days_per_job`: the days are staged, run as one whole-node job, pushed and freed a group at a time.
+
+**Water from the globe on the cluster.** MareNostrum 5 cannot reach the globe, so `--water-from-globe` in `pipeline.args` is refused. Fetch the columns for the whole cruise where `run-cruise` runs instead and give the file as `pipeline.ctd_file`: one position per UTC hour of the track, the mean of the hour's fixes at the middle of the hour (`oceanstream.echodata.environment.globe.hourly_points`), posted to the globe's `/api/env/track?format=cchdo` with `"model": "glorys"` and `"insitu": {}`, a month at a time, and the answers joined along `N_PROF`. Hours without a good fix (a receiver stuck at 0° N 0° E) are filled in between their neighbours first. The pipeline interpolates each ping's water between the columns either side of it in time, as it does with the file `--water-from-globe` writes for the day, and the Sv store's `environment` attribute names the globe and counts the day's columns. SD_TPOS2023_v03 was the first cruise run this way (2026-11-22): its file matched the Denoise Lab's `--water-from-globe` run of 2023-10-09 to 0.00001 °C.
 
 True EK60 files need `"--sonar-model", "EK60"` in `pipeline.args`, whatever folder they are in (the default is EK80). With `"--encode-mode", "auto"`, a file that holds complex and power channels (WBT and GPT under EK80 software) gets every channel, each calibrated from its own samples; `power` or `complex` keeps only that kind. A complex channel whose pulse changes inside a group of files keeps that group's commonest pulse, because echopype cannot calibrate it otherwise; files with different settings are combined apart and joined. `--single-pulse` keeps only the channel's commonest pulse of the whole day, for a change between files that would otherwise put a step in Sv. Dropped pings are logged and listed in the Sv attribute `pings_dropped_for_changing_pulse`.
 

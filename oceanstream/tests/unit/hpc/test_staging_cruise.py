@@ -304,3 +304,62 @@ def test_markers_of_an_earlier_run_are_cleared_before_submitting(
     submit = next(i for i, c in enumerate(cmds) if c.startswith("sbatch"))
     assert clear < submit
     assert ".2022-06-21.FAILED" in cmds[clear]
+
+
+WATER_TOML = RUN_TOML.replace(
+    'walltime = "06:00:00"', 'walltime = "06:00:00"\ndays_per_job = 2').replace(
+    'preset = "research-vessel-open-ocean-ryan-short"',
+    'preset = "lab-preset"\npreset_file = "lab-preset.toml"\nctd_file = "casts.nc"')
+CASTS = b"CDF\x01 netCDF bytes \xff\x00"
+
+
+def _water_campaign(tmp_path: Path, days: list[str]) -> Path:
+    d = _campaign(tmp_path, days, WATER_TOML)
+    (d / "lab-preset.toml").write_text("[echodata.denoise]\n")
+    (d / "casts.nc").write_bytes(CASTS)
+    return d
+
+
+def test_run_config_water_and_own_preset(tmp_path: Path) -> None:
+    d = _campaign(tmp_path, ["2022-06-21"], WATER_TOML)
+    with pytest.raises(HpcError, match="ctd_file .* not found"):
+        cruise.RunConfig.load(d)
+    (d / "casts.nc").write_bytes(CASTS)
+    with pytest.raises(HpcError, match="preset_file .* not found"):
+        cruise.RunConfig.load(d)
+    (d / "lab-preset.toml").write_text("[echodata.denoise]\n")
+    cfg = cruise.RunConfig.load(d)
+    assert cfg.ctd_file == d / "casts.nc" and cfg.preset_file == d / "lab-preset.toml"
+    assert cfg.days_per_job == 2  # noqa: PLR2004
+    for args, match in (('"--ctd-file", "x.nc"', "--ctd-file as pipeline.ctd_file"),
+                        ('"--preset-key", "x"', "as pipeline.preset_file"),
+                        ('"--water-from-globe"', "cannot reach the globe")):
+        (d / "hpc-run.toml").write_text(WATER_TOML.replace('"--depth-offset", 5', args))
+        with pytest.raises(HpcError, match=match):
+            cruise.RunConfig.load(d)
+    (d / "hpc-run.toml").write_text(WATER_TOML.replace('preset = "lab-preset"\n', ""))
+    with pytest.raises(HpcError, match="needs pipeline.preset"):
+        cruise.RunConfig.load(d)
+
+
+def test_water_columns_and_own_preset_are_shipped_and_passed(
+        tmp_path: Path, sim: ClusterSim, monkeypatch: pytest.MonkeyPatch) -> None:
+    days = ["2022-06-21", "2022-06-22", "2022-06-23"]
+    d = _water_campaign(tmp_path, days)
+    out = cruise.run_cruise(sim, d, dry_run=True)
+    assert "--ctd-file '<casts.nc>'" in out["script"]
+    assert "--denoise-config '<lab-preset.toml>'" in out["script"]
+
+    _process(sim)
+    monkeypatch.setattr(cruise, "publish_campaign", lambda *a, **k: {})
+    result = cruise.run_cruise(sim, d)
+    assert result["pushed"] == days
+    shipped = {c.rsplit(" ", 1)[-1]: i for _, c, i in sim.commands if " && cat > " in c}
+    casts = "/proj/g/oceanstream/env/SE2204/casts.nc"
+    preset = "/proj/g/oceanstream/presets/SE2204/lab-preset.toml"
+    assert shipped[casts] == CASTS and shipped[preset] == "[echodata.denoise]\n"
+    # days_per_job = 2: two whole-node jobs, each with the files
+    assert len(sim.jobs) == 2  # noqa: PLR2004
+    for job in sim.jobs:
+        assert f"--ctd-file {casts}" in job
+        assert f"--preset-key lab-preset --denoise-config {preset}" in job

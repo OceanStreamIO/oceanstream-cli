@@ -173,9 +173,14 @@ def build(site: HpcSite, spec: JobSpec) -> RenderedJob:
     return RenderedJob(name=name, script=script, days_file=days_file, days=list(spec.days))
 
 
-def ship_preset(cluster: Cluster, local_path: str, text: str) -> str:
-    """Copy a preset file to the cluster; returns its path there."""
-    return _ship(cluster, "presets", PurePosixPath(local_path).name, text, local_path)
+def ship_preset(cluster: Cluster, local_path: str, text: str, cruise: str = "") -> str:
+    """Copy a preset file to the cluster; returns its path there.
+
+    With *cruise* it is that cruise's own preset (``pipeline.preset_file``), kept apart from
+    the library's presets, which may have the same name.
+    """
+    subdir = f"presets/{cruise}" if cruise else "presets"
+    return _ship(cluster, subdir, PurePosixPath(local_path).name, text, local_path)
 
 
 def ship_calibration(cluster: Cluster, cruise: str, local_path: str, text: str) -> str:
@@ -184,13 +189,21 @@ def ship_calibration(cluster: Cluster, cruise: str, local_path: str, text: str) 
                  local_path)
 
 
-def _ship(cluster: Cluster, subdir: str, name: str, text: str, local_path: str) -> str:
+def ship_casts(cluster: Cluster, cruise: str, local_path: str, data: bytes) -> str:
+    """Copy a cruise's water columns (``--ctd-file``, netCDF) to the cluster; returns its path."""
+    return _ship(cluster, f"env/{cruise}", PurePosixPath(local_path).name, data, local_path)
+
+
+def _ship(cluster: Cluster, subdir: str, name: str, content: str | bytes,
+          local_path: str) -> str:
     folder = f"{cluster.site.root}/{subdir}"
     remote = f"{folder}/{name}"
+    binary = isinstance(content, bytes)
     r = cluster.login(f"mkdir -p {shlex.quote(folder)} && cat > {shlex.quote(remote)}",
-                      input=text)
+                      input=content, text=not binary)
     if r.returncode != 0:
-        raise HpcError(f"Could not copy {local_path} to {remote}: {r.stderr.strip()[-300:]}")
+        err = r.stderr.decode(errors="replace") if binary else r.stderr
+        raise HpcError(f"Could not copy {local_path} to {remote}: {err.strip()[-300:]}")
     return remote
 
 

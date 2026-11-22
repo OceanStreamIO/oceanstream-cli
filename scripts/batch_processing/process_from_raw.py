@@ -1273,6 +1273,12 @@ def _load_ctd(cfg: PipelineConfig, ed, ed_zarr_path: str = "",
     logger.info("  CTD: %d casts from %s, %s to %s", profiles.time.size, path,
                 profiles.time.min(), profiles.time.max())
     if not note:
+        from oceanstream.echodata.environment.globe import casts_file_note
+
+        pings = beam["ping_time"].values
+        hour = np.timedelta64(1, "h")
+        note = casts_file_note(path, pings.min() - hour, pings.max() + hour)
+    if not note:
         note = (f"Sound speed and absorption from {profiles.time.size} CTD casts in "
                 f"{os.path.basename(path)}; Mackenzie (1981) sound speed and "
                 "Francois-Garrison (1982) absorption, pH 8.0")
