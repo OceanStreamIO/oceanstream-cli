@@ -161,8 +161,11 @@ class Remote:
     def listing(self, root: str) -> dict[str, int]:
         """Relative path -> size for every file under *root* (or *root* itself)."""
         q = shlex.quote(root)
+        # -ignore_readdir_race: a job may add or remove files beside the ones listed (a day's
+        # markers), and find otherwise fails the whole listing when one vanishes under it.
         cmd = (f"if [ -f {q} ]; then stat -c '%s' {q} | sed 's/^/\t/'; "
-               f"elif [ -d {q} ]; then find {q} -type f ! -name '*.part' -printf '%P\\t%s\\n'; fi")
+               f"elif [ -d {q} ]; then find {q} -ignore_readdir_race -type f ! -name '*.part' "
+               f"-printf '%P\\t%s\\n'; fi")
         out = self.run(cmd, capture_output=True, text=True, check=True).stdout
         found = {}
         for line in out.splitlines():
