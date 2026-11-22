@@ -71,6 +71,7 @@ def test_push_checks_then_frees_scratch(fake: FakeCluster) -> None:
                                  cleanup=True)
     assert not good  # one day had nothing to push
     assert [a for a, _ in fake.transfers] == ["push", "check"]
+    assert "--tar" in fake.transfers[0][1]
     push_args = fake.transfers[0][1]
     assert "--replace" in push_args and push_args[3] == "s3://bucket/hpc/products/X/"
     assert "rm -rf /scratch/g/oceanstream/products/X/2022-06-21" in [c for _, c, _ in fake.commands]

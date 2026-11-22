@@ -173,7 +173,10 @@ def push_products(  # noqa: PLR0913
         raise HpcError(f"No products to push for {container}: {', '.join(days)}")
     includes = [arg for d in present for arg in ("--include", f"{d}/*")]
     if not verify_only:
-        flags = ["--replace", "--always"] if replace else []
+        # Tar streams: products are Zarr stores of many small chunks (TPOS 2023 at full range
+        # resolution: about 4,800 files a day), and one SSH channel per file moved them at
+        # 6 MB/s.
+        flags = ["--tar", *(["--replace", "--always"] if replace else [])]
         if cluster.transfer("push", ["--src", src_root, "--dest", dst_root, *includes, *flags],
                             streams=streams) != 0:
             raise HpcError(f"Push failed for {container}: {', '.join(present)}")
