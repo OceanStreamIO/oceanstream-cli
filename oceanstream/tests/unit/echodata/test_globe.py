@@ -193,6 +193,25 @@ class TestCastsFileNote:
         assert "cruise-casts.nc, fetched from /api/env/track before the run" in note
         assert "23 model corrected by nearby profiles, 1 measured profile" in note
 
+    def test_casts_files_are_read_one_at_a_time(self, tmp_path, monkeypatch):
+        # A day's pulse categories run in threads; MareNostrum 5's HDF5 crashed when two
+        # of them opened the casts file at once.
+        from oceanstream.echodata.environment import ctd_casts  # noqa: PLC0415
+
+        path = tmp_path / "casts.nc"
+        path.write_bytes(casts_file(day_points(), [1] * 24, title=GLOBE_TITLE))
+        opened, real = [], xr.open_dataset
+
+        def open_dataset(*args, **kwargs):
+            opened.append(ctd_casts.NETCDF_LOCK.locked())
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(xr, "open_dataset", open_dataset)
+        ctd_casts.load_cchdo_ctd(path, [38000.0], max_depth_m=100)
+        globe.casts_file_note(path, np.datetime64("2023-10-09"), np.datetime64("2023-10-10"))
+        assert opened == [True, True]
+        assert not ctd_casts.NETCDF_LOCK.locked()
+
     def test_other_casts_files_get_no_note(self, tmp_path):
         path = tmp_path / "ctd.nc"
         path.write_bytes(casts_file(day_points()))

@@ -22,6 +22,7 @@ on, is taken as 8.0.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import xarray as xr
+
+#: One casts-file read at a time in a process. A day's pulse categories compute Sv in threads,
+#: and an HDF5 library that is not thread-safe (MareNostrum 5's) crashes the process with a
+#: segmentation fault when two of them open a netCDF file at once (TPOS 2023, 2026-11-22).
+NETCDF_LOCK = threading.Lock()
 
 #: WOCE CTD quality flags marking a value unusable: questionable, bad, not reported, not sampled.
 BAD_FLAGS = (3, 4, 5, 9)
@@ -147,9 +153,9 @@ def load_cchdo_ctd(
     """:func:`cast_profiles` for a CCHDO ``*_ctd.nc`` file."""
     import xarray as xr  # noqa: PLC0415 - kept out of the module import
 
-    with xr.open_dataset(path) as casts:
-        return cast_profiles(casts.load(), frequencies, max_depth_m, dz=dz, ph=ph,
-                             source=str(path))
+    with NETCDF_LOCK, xr.open_dataset(path) as opened:
+        casts = opened.load()
+    return cast_profiles(casts, frequencies, max_depth_m, dz=dz, ph=ph, source=str(path))
 
 
 def _bracket(cast_times: np.ndarray, times: np.ndarray):

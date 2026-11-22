@@ -118,7 +118,9 @@ def casts_file_note(path: str | Path, start: np.datetime64, end: np.datetime64) 
     """
     import xarray as xr  # noqa: PLC0415
 
-    with xr.open_dataset(path) as casts:
+    from oceanstream.echodata.environment.ctd_casts import NETCDF_LOCK  # noqa: PLC0415
+
+    with NETCDF_LOCK, xr.open_dataset(path) as casts:
         if "/api/env/track" not in str(casts.attrs.get("title", "")):
             return ""
         times = casts["time"].values
@@ -240,7 +242,9 @@ def track_casts(fixes: pd.DataFrame, path: Path, settings: GlobeSettings) -> Tra
         method="POST",
     )
     path.write_bytes(_request(req))
-    with xr.open_dataset(path) as casts:
+    from oceanstream.echodata.environment.ctd_casts import NETCDF_LOCK  # noqa: PLC0415
+
+    with NETCDF_LOCK, xr.open_dataset(path) as casts:
         if not casts.sizes.get("N_PROF"):
             raise GlobeError(f"the globe returned no water columns for {len(points)} positions")
         kinds = _kinds(casts)
