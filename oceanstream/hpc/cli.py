@@ -289,6 +289,8 @@ def run_cruise_command(
 def publish_stac_command(
     campaign_id: str,
     days: str = typer.Option("", help="Days to (re)write Items for (default: all pushed)."),
+    items: bool = typer.Option(True, help="Rewrite the Items; --no-items rebuilds only the "
+                                         "Collection, e.g. after a metadata correction."),
     tiles: bool = typer.Option(True, help="Rebuild the track tiles too."),
     campaigns_dir: Path = CAMPAIGNS_DIR,
 ) -> None:
@@ -300,7 +302,7 @@ def publish_stac_command(
         path = campaign_path(campaign_id, campaigns_dir)
         cfg = RunConfig.load(path)
         state = State(path / "state.tsv")
-        chosen = _days(days) if days else sorted(state.pushed())
+        chosen = [] if not items else _days(days) if days else sorted(state.pushed())
         out = publish_campaign(_cluster(), path, cfg, all_metrics(path), days=chosen, tiles=tiles)
         for day in chosen:
             state.mark(day, "published")

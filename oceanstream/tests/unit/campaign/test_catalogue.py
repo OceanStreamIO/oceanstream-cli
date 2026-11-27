@@ -136,6 +136,25 @@ def test_overrides_are_merged_last(csv_path: Path, tmp_path: Path) -> None:
     assert "66p9-hc28" in (d / catalogue.SUMMARY).read_text()
 
 
+
+def test_catalogue_overrides_correct_the_row(csv_path: Path, tmp_path: Path) -> None:
+    d = tmp_path / "SD1076"
+    d.mkdir()
+    (d / catalogue.OVERRIDES).write_text(json.dumps({"catalogue": {
+        "licence": "US public domain (NCEI: 'Not subject to copyright protection')",
+        "citation": "NOAA. 2023. Test data. https://doi.org/10.1/x"}}))
+    catalogue.write_metadata(d, "SD1076", catalogue.read_row(csv_path, "SD1046-2020-01"))
+    stac = json.loads((d / catalogue.STAC_METADATA).read_text())
+    assert stac["sci:citation"] == "NOAA. 2023. Test data. https://doi.org/10.1/x"
+    lic = [link for link in stac["links"] if link["rel"] == "license"]
+    assert lic and lic[0]["href"] == "https://www.usa.gov/government-copyright"
+    assert "Test data" in (d / catalogue.SUMMARY).read_text()
+
+
+def test_r2r_rows_without_a_licence_link_r2rs_access_policy() -> None:
+    lic, link = catalogue.licence({"licence": "not stated by R2R"})
+    assert lic == "other" and link and link["href"] == catalogue.R2R_DATA_ACCESS
+
 def test_unknown_cruise_suggests_close_ids(csv_path: Path) -> None:
     with pytest.raises(KeyError, match="HB2402"):
         catalogue.read_row(csv_path, "HB2499")

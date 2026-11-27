@@ -19,7 +19,9 @@ into the campaign directory:
 
 E-mail addresses stay in ``campaign.json`` and ``summary.md`` only; nothing
 published (STAC, ingest) carries them. A ``metadata-overrides.json`` in the
-campaign directory is merged last, for corrections the catalogue lacks.
+campaign directory holds corrections the catalogue lacks: its ``catalogue`` fields
+replace the row's before anything is derived from it (a licence or citation read
+from the archive later), and its ``stac`` and ``ingest`` blocks are merged last.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ WEB_PROVIDERS = {"saildrone", "r2r", "emso", "emodnet", "plocan", "oceanlab", "o
                  "earthstudio", "other"}
 CAMPAIGN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 SLUG_RE = re.compile(r"^[a-z0-9_]+$")
+R2R_DATA_ACCESS = "https://www.rvdata.us/about/data-policies-and-repositories/data-access"
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s;,\"')]+")
 
 
@@ -153,6 +156,13 @@ def licence(row: dict[str, str]) -> tuple[str, dict[str, str] | None]:
         # US Government works are not under copyright in the US; SPDX has no id for that.
         return "other", {"rel": "license", "type": "text/html", "title": text,
                          "href": "https://www.usa.gov/government-copyright"}
+    if "r2r" in low:
+        # R2R and the ship operators (Schmidt Ocean Institute) state no licence; R2R's data
+        # access policy is what governs the files.
+        return "other", {"rel": "license", "type": "text/html",
+                         "title": f"{text}; R2R gives public access once any proprietary hold "
+                                  "is cleared (R2R data access policy)",
+                         "href": R2R_DATA_ACCESS}
     return "other", None
 
 
@@ -529,6 +539,7 @@ def write_metadata(  # noqa: PLR0913
     path = campaign_dir / OVERRIDES
     if path.is_file():
         overrides = json.loads(path.read_text())
+    row = {**row, **overrides.get("catalogue", {})}
     stac = merge(stac_metadata(campaign_id, row), overrides.get("stac", {}))
     ingest = merge(ingest_fields(campaign_id, row, bucket=bucket,
                                  products_prefix=products_prefix), overrides.get("ingest", {}))

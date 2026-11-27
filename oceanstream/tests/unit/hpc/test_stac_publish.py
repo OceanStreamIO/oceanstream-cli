@@ -46,6 +46,19 @@ def test_metadata_is_applied_then_kept_on_a_plain_rebuild(tmp_path: Path) -> Non
     assert rels.count("cite-as") == 1 and rels.count("item") == 2
 
 
+
+def test_a_child_collection_is_linked_on_every_rebuild(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "ancillary").mkdir()
+    (root / "ancillary" / "collection.json").write_text(json.dumps(
+        {"type": "Collection", "id": "X-ancillary", "title": "X ancillary sensor data"}))
+    for metadata in (META, None):  # with the campaign's metadata, then a plain rebuild
+        coll = publish(str(root), "X", metadata=metadata, nasc_export=False)
+        children = [link for link in coll["links"] if link["rel"] == "child"]
+        assert children == [{"rel": "child", "href": "./ancillary/collection.json",
+                             "type": "application/json", "title": "X ancillary sensor data"}]
+        assert coll["summaries"]["oceanstream:days"] == ["2022-06-21", "2022-06-22"]
+
 def test_kept_metadata_drops_generated_fields() -> None:
     old = {"type": "Collection", "id": "X", "extent": {}, "summaries": {}, "assets": {},
            "license": "CC0-1.0", "links": [{"rel": "item", "href": "./a"},

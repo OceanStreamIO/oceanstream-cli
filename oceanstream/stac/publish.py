@@ -6,8 +6,9 @@ Runs after a day's products have been pushed. For each day it
    NASC store exists and no export does yet (the input for track tiles);
 2. writes ``<day>/item.json`` last, so an Item's presence means the day is complete;
 
-then rebuilds ``collection.json`` from every Item under the products root.
-Re-running rewrites the Items and the Collection.
+then rebuilds ``collection.json`` from every Item under the products root, with a
+``child`` link to each Collection one folder down (the campaign's ancillary sensor
+data, written by another tool). Re-running rewrites the Items and the Collection.
 
 The Collection's descriptive fields (title, description, license, keywords,
 providers, citation, platform and campaign blocks, extra links) come from the
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 # Top-level Collection fields that come from the campaign, not from the Items.
 GENERATED = {"type", "stac_version", "id", "extent", "summaries", "assets", "links"}
-GENERATED_RELS = {"item", "self", "root"}
+GENERATED_RELS = {"item", "child", "self", "root"}
 
 
 def storage_options(url: str, endpoint: str = "") -> dict[str, Any]:
@@ -90,6 +91,25 @@ def kept_metadata(old: dict[str, Any]) -> dict[str, Any]:
     if links:
         meta["links"] = links
     return meta
+
+
+def child_links(fs: Any, root: str) -> list[dict[str, Any]]:
+    """A ``child`` link to each Collection one folder below *root*: Collections that other
+    tools publish beside the day folders, such as ``ancillary/collection.json``."""
+    links = []
+    for path in sorted(fs.glob(f"{root}/*/{COLLECTION_FILENAME}")):
+        folder = path.rstrip("/").split("/")[-2]
+        link: dict[str, Any] = {"rel": "child", "href": f"./{folder}/{COLLECTION_FILENAME}",
+                                "type": "application/json"}
+        try:
+            with fs.open(path) as f:
+                child_title = json.load(f).get("title")
+        except (OSError, ValueError):
+            child_title = None
+        if child_title:
+            link["title"] = child_title
+        links.append(link)
+    return links
 
 
 def publish(  # noqa: PLR0913
@@ -151,6 +171,7 @@ def publish(  # noqa: PLR0913
     for path in sorted(fs.glob(f"{root}/*/{ITEM_FILENAME}")):
         with fs.open(path) as f:
             items.append(json.load(f))
+    children = child_links(fs, root)
 
     extra: dict[str, Any] = {}
     old_path = f"{root}/{COLLECTION_FILENAME}"
@@ -167,6 +188,8 @@ def publish(  # noqa: PLR0913
     meta = dict(metadata or {})
     if title:
         meta["title"] = title
+    if children:
+        meta["links"] = [*meta.get("links", []), *children]
     coll = build_collection(
         items, cruise_id, extra_assets=extra or None,
         self_href=f"{public}/{COLLECTION_FILENAME}" if public else None, metadata=meta or None,
