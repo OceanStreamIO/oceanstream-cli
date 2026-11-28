@@ -6,6 +6,7 @@
 - `detect_seabed(method="blackwell")` follows Blackwell et al. (2019) and echopy: squared averaged angles flag the seabed, and Sv patches above the median Sv of the flagged samples, and at least `tSv`, that touch them are seabed. Defaults are echopy's (`ttheta` 702, `tphi` 282, `wtheta` 28, `wphi` 52) except `tSv`, -55 dB. 1.0.0rc1 stopped with an IndexError on Sv stores as echopype writes them, ignored `tSv` and put the seabed at `r0`.
 - The background noise filter removes samples at or below the noise estimate. 1.0.0rc1 put them only in its second mask, which `apply_denoising` ignores, and kept them.
 - `compute_sv` lets echopype use the per-ping sound speed that `enrich_environment` writes. 1.0.0rc1 passed its mean.
+- `load_env_from_geoparquet` filters `time_range` on time columns without a zone, reads single files missing a mapped column, uses `storage_options`, and reads `https://` files.
 - NMEA logs: rows stamped on a whole second keep their time. 1.0.0rc1 wrote them without a fraction, and in a log with fractional stamps, such as a 10 Hz log, those rows or the others lost their time.
 - NMEA logs of the same name in one run, such as `data/gnss.txt` in two archives, are converted to separate CSVs. 1.0.0rc1 wrote both to one CSV and lost the first log's rows.
 

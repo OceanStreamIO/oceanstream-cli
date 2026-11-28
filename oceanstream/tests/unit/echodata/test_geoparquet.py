@@ -218,3 +218,40 @@ class TestCredentialHelpers:
         monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
         opts = _get_s3_storage_options()
         assert "key" not in opts
+
+
+class TestLoadEnvTimeRange:
+    """time_range on time columns with and without a zone, as a file or partitions."""
+
+    @staticmethod
+    def _write(tmp_path, layout, tz):
+        import pandas as pd
+
+        from oceanstream.echodata.environment.geoparquet import EnvVarMapping
+
+        m = EnvVarMapping.saildrone()
+        times = pd.date_range("2023-08-13T08:00", periods=240, freq="1min", tz=tz)
+        df = pd.DataFrame({m.time: times, m.latitude: 1.0, m.longitude: -140.0,
+                           m.temperature: 27.0, m.salinity: 35.0})
+        if layout == "file":
+            path = tmp_path / "track.parquet"
+        else:
+            (tmp_path / "lat_bin=a").mkdir()
+            path = tmp_path / "lat_bin=a" / "part.parquet"
+        df.to_parquet(path)
+        return str(path if layout == "file" else tmp_path), m
+
+    @pytest.mark.parametrize("layout", ["file", "partitions"])
+    @pytest.mark.parametrize("tz", [None, "UTC"])
+    @pytest.mark.parametrize("start, end", [
+        ("2023-08-13T09:00:00", "2023-08-13T10:00:00"),
+        ("2023-08-13T11:00:00+02:00", "2023-08-13T12:00:00+02:00"),
+    ])
+    def test_time_range(self, tmp_path, layout, tz, start, end):
+        from oceanstream.echodata.environment.geoparquet import load_env_from_geoparquet
+
+        url, mapping = self._write(tmp_path, layout, tz)
+        env = load_env_from_geoparquet(url, mapping=mapping, time_range=(start, end))
+        assert env.n_records == 61
+        assert env.time.min() == np.datetime64("2023-08-13T09:00:00")
+        assert env.time.max() == np.datetime64("2023-08-13T10:00:00")

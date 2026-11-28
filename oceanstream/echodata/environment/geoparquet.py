@@ -530,9 +530,11 @@ def _build_parquet_filters(
     
     if time_range:
         start, end = time_range
-        # Convert to pandas Timestamp with UTC for proper comparison
-        start_ts = pd.Timestamp(start, tz="UTC")
-        end_ts = pd.Timestamp(end, tz="UTC")
+        # Times without a zone are UTC; _filter_expression fits them to the column
+        start_ts = pd.Timestamp(start)
+        end_ts = pd.Timestamp(end)
+        start_ts = start_ts.tz_localize("UTC") if start_ts.tz is None else start_ts.tz_convert("UTC")
+        end_ts = end_ts.tz_localize("UTC") if end_ts.tz is None else end_ts.tz_convert("UTC")
         filters.append((mapping.time, ">=", start_ts))
         filters.append((mapping.time, "<=", end_ts))
     
@@ -552,130 +554,84 @@ def _build_parquet_filters(
     return filters if filters else None
 
 
+def _filter_expression(schema, filters: Optional[list[tuple]]):
+    """Turn ``(column, op, value)`` filters into a pyarrow expression.
+
+    Filters on columns missing from ``schema`` are skipped. Time bounds are
+    UTC timestamps; on a time column without a zone they are compared as UTC
+    times without one, since Arrow cannot compare the two kinds.
+    """
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    filter_expr = None
+    for col, op, val in filters or []:
+        if col not in schema.names:
+            continue
+        field_type = schema.field(col).type
+        if isinstance(val, pd.Timestamp) and pa.types.is_timestamp(field_type):
+            val = val.tz_localize("UTC") if val.tz is None else val.tz_convert("UTC")
+            if field_type.tz is None:
+                val = val.tz_localize(None)
+        field = ds.field(col)
+        if op == ">=":
+            expr = field >= val
+        elif op == "<=":
+            expr = field <= val
+        elif op == "in":
+            expr = field.isin(val)
+        else:
+            continue
+        filter_expr = expr if filter_expr is None else filter_expr & expr
+    return filter_expr
+
+
 def _load_parquet_with_filters(
     url: str,
     columns: list[str],
     filters: Optional[list[tuple]],
     storage_options: Optional[dict[str, Any]] = None,
 ) -> "pd.DataFrame":
-    """Load parquet data with column selection and filter pushdown."""
-    import pandas as pd
-    
-    parsed = urlparse(url)
-    scheme = parsed.scheme
-    
-    # Use provided storage_options or auto-detect
-    if storage_options is None:
-        if scheme in ("az", "abfs", "abfss"):
-            storage_options = _get_azure_storage_options()
-        elif scheme == "s3":
-            storage_options = _get_s3_storage_options()
-        elif scheme == "gs":
-            storage_options = _get_gcs_storage_options()
-        else:
-            storage_options = {}
-    
-    # Try to load - handle both directory and single file
+    """Load parquet data with column selection and filter pushdown.
+
+    ``url`` is a cloud URL (az://, abfs://, s3://, gs://), an http(s) URL of
+    one file, a local folder of partitioned GeoParquet, or a local file.
+    Columns missing from the data are left out. ``storage_options``, when
+    given, replace the credentials read from the environment.
+    """
+    import fsspec
+    import pyarrow.dataset as ds
+
+    scheme = urlparse(url).scheme
+
     try:
-        # Use pyarrow for better filter pushdown
-        import pyarrow.parquet as pq
-        import pyarrow.dataset as ds
-        import fsspec
-        
-        # Get filesystem
-        if scheme in ("az", "abfs", "abfss", "s3", "gs"):
+        if scheme in ("az", "abfs", "abfss", "s3", "gs", "http", "https"):
             fs, path = _get_filesystem(url)
-            
-            # Create dataset for partitioned data
-            dataset = ds.dataset(
-                path,
-                filesystem=fs,
-                format="parquet",
-            )
-            
-            # Apply filters and select columns
-            available_cols = [c for c in columns if c in dataset.schema.names]
-            
-            if filters:
-                # Convert to pyarrow expressions
-                import pyarrow.compute as pc
-                filter_expr = None
-                for col, op, val in filters:
-                    if col not in dataset.schema.names:
-                        continue
-                    
-                    field = ds.field(col)
-                    if op == ">=":
-                        expr = field >= val
-                    elif op == "<=":
-                        expr = field <= val
-                    elif op == "in":
-                        expr = field.isin(val)
-                    else:
-                        continue
-                    
-                    filter_expr = expr if filter_expr is None else filter_expr & expr
-                
-                table = dataset.to_table(columns=available_cols, filter=filter_expr)
-            else:
-                table = dataset.to_table(columns=available_cols)
-            
-            return table.to_pandas()
-        
+            if storage_options is not None:
+                protocol = fs.protocol if isinstance(fs.protocol, str) else fs.protocol[0]
+                fs = fsspec.filesystem(protocol, **storage_options)
+            dataset = ds.dataset(path, filesystem=fs, format="parquet")
         else:
-            # Local path - use pyarrow dataset to handle partitioned data
-            # and filter out non-parquet files
-            from pathlib import Path
-            
             path = Path(url)
-            if path.is_dir():
-                # Find all parquet files in directory (handles Hive partitioning)
-                parquet_files = list(path.glob("**/*.parquet"))
-                if not parquet_files:
-                    raise FileNotFoundError(f"No parquet files found in {url}")
-                
-                # Use pyarrow dataset for proper partitioned reading
-                dataset = ds.dataset(
-                    str(path),
-                    format="parquet",
-                    partitioning="hive",
-                    exclude_invalid_files=True,
-                )
-                
-                available_cols = [c for c in columns if c in dataset.schema.names]
-                
-                if filters:
-                    filter_expr = None
-                    for col, op, val in filters:
-                        if col not in dataset.schema.names:
-                            continue
-                        
-                        field = ds.field(col)
-                        if op == ">=":
-                            expr = field >= val
-                        elif op == "<=":
-                            expr = field <= val
-                        elif op == "in":
-                            expr = field.isin(val)
-                        else:
-                            continue
-                        
-                        filter_expr = expr if filter_expr is None else filter_expr & expr
-                    
-                    table = dataset.to_table(columns=available_cols, filter=filter_expr)
-                else:
-                    table = dataset.to_table(columns=available_cols)
-                
-                return table.to_pandas()
-            else:
-                # Single file
-                df = pd.read_parquet(
-                    url,
-                    columns=[c for c in columns if c],
-                    filters=filters,
-                )
-                return df
-            
+            if path.is_dir() and not any(path.glob("**/*.parquet")):
+                raise FileNotFoundError(f"No parquet files found in {url}")
+            # Hive partitioning reads lat_bin=/lon_bin= folders; invalid files
+            # are the STAC JSON beside the partitions.
+            dataset = ds.dataset(
+                str(path),
+                format="parquet",
+                partitioning="hive" if path.is_dir() else None,
+                exclude_invalid_files=path.is_dir(),
+            )
+
+        available_cols = [c for c in columns if c and c in dataset.schema.names]
+        table = dataset.to_table(
+            columns=available_cols,
+            filter=_filter_expression(dataset.schema, filters),
+        )
+        return table.to_pandas()
+
     except Exception as e:
         logger.error(f"Failed to load parquet from {url}: {e}")
         raise
