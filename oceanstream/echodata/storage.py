@@ -1,7 +1,12 @@
-"""Cloud storage support for echodata Zarr stores.
+"""Storage for echodata Zarr stores: Azure Blob or a local folder.
 
-This module provides functions for reading/writing EchoData and Sv datasets
-to cloud storage (Azure Blob, S3, GCS) using fsspec-based Zarr stores.
+This module reads and writes EchoData and Sv datasets on Azure Blob Storage,
+or on the local filesystem in local mode.
+
+Local mode is on after ``use_local_storage(root_dir)``, or when
+``OCEANSTREAM_STORAGE_BACKEND=local`` (root ``OCEANSTREAM_OUTPUT_DIR``). A
+container is then a folder under the root. ``use_azure_storage()`` turns the
+``use_local_storage`` setting off.
 
 The module integrates with the oceanstream storage configuration system,
 using credentials from either:
@@ -9,7 +14,7 @@ using credentials from either:
 2. oceanstream configure (stored in ~/.oceanstream/storage.json)
 
 Storage Structure (recommended):
-    {container}/echodata/{campaign_id}/
+    {container}/{campaign_id}/
         ├── converted/              # Raw → EchoData conversion
         │   ├── {filename}.zarr/
         │   └── ...
@@ -32,14 +37,19 @@ Usage:
     save_echodata_to_azure(echodata, campaign_id="campaign_1", filename="file")
     
     # Direct xarray write via URI + storage_options
-    uri, opts = get_azure_uri_and_options("echodata/campaign_1/calibrated/file_Sv.zarr")
+    uri, opts = get_azure_uri_and_options("campaign_1/calibrated/file_Sv.zarr")
     ds.to_zarr(uri, storage_options=opts, mode="w")
+
+    # Local folder: containers become subfolders of ./output
+    use_local_storage("./output")
+    save_dataset_to_azure(ds, "day/file.zarr", container="processed")
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -49,6 +59,57 @@ if TYPE_CHECKING:
     import zarr
 
 logger = logging.getLogger(__name__)
+
+
+# ── Local storage backend ───────────────────────────────────────────
+
+_LOCAL_ROOT: Path | None = None
+
+
+def use_local_storage(root_dir: str | Path) -> None:
+    """Read and write under ``root_dir`` instead of Azure Blob Storage.
+
+    Containers become subfolders of ``root_dir``: after
+    ``use_local_storage("./output")``,
+    ``save_dataset_to_azure(ds, "2023-08-10/sv.zarr", container="processed")``
+    writes ``./output/processed/2023-08-10/sv.zarr``.
+    """
+    global _LOCAL_ROOT
+    _LOCAL_ROOT = Path(root_dir).resolve()
+    _LOCAL_ROOT.mkdir(parents=True, exist_ok=True)
+    logger.info("Storage backend: local filesystem at %s", _LOCAL_ROOT)
+
+
+def use_azure_storage() -> None:
+    """Undo :func:`use_local_storage`; Azure Blob Storage is the default."""
+    global _LOCAL_ROOT
+    _LOCAL_ROOT = None
+    logger.info("Storage backend: Azure Blob Storage")
+
+
+def is_local_storage() -> bool:
+    """True after :func:`use_local_storage` or with ``OCEANSTREAM_STORAGE_BACKEND=local``."""
+    if _LOCAL_ROOT is not None:
+        return True
+    return os.environ.get("OCEANSTREAM_STORAGE_BACKEND", "").lower() == "local"
+
+
+def _get_local_root() -> Path:
+    """The local storage root: the ``use_local_storage`` folder or ``OCEANSTREAM_OUTPUT_DIR``."""
+    if _LOCAL_ROOT is not None:
+        return _LOCAL_ROOT
+    env_dir = os.environ.get("OCEANSTREAM_OUTPUT_DIR", "/tmp/oceanstream/output")
+    root = Path(env_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _local_resolve(path: str, container: str | None) -> Path:
+    """The local path of ``path`` in ``container``."""
+    root = _get_local_root()
+    if container:
+        return root / container / path
+    return root / path
 
 
 def get_azure_credentials(
@@ -111,16 +172,22 @@ def get_azure_credentials(
 def get_azure_filesystem(connection_string: str | None = None):
     """Get an fsspec AzureBlobFileSystem configured with credentials.
 
+    In local mode, returns a ``_LocalListFS`` over the local root, with the
+    ``ls``, ``isdir`` and ``get_mapper`` methods the listing helpers use.
+
     Args:
         connection_string: Explicit connection string (takes priority over env/config).
 
     Returns:
-        adlfs.AzureBlobFileSystem instance
+        adlfs.AzureBlobFileSystem instance, or ``_LocalListFS`` in local mode
 
     Raises:
         ValueError: If credentials not found
         ImportError: If adlfs not installed
     """
+    if is_local_storage():
+        return _LocalListFS(_get_local_root())
+
     try:
         import adlfs
     except ImportError as e:
@@ -137,7 +204,7 @@ def get_azure_uri_and_options(
     path: str,
     container: Optional[str] = None,
     connection_string: str | None = None,
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, dict[str, str] | None]:
     """Get an ``abfs://`` URI and fsspec storage options for a zarr path.
 
     This is the recommended way to reference Azure zarr stores with zarr v3.
@@ -145,17 +212,24 @@ def get_azure_uri_and_options(
     accept a string URI plus ``storage_options`` / ``output_storage_options``.
 
     Args:
-        path: Path within the container (e.g., "echodata/campaign/file.zarr")
+        path: Path within the container (e.g., "campaign/converted/file.zarr")
         container: Container name (default: from credentials)
         connection_string: Explicit connection string.
 
     Returns:
-        Tuple of (abfs_uri, storage_options_dict)
+        Tuple of (abfs_uri, storage_options_dict). In local mode, the local
+        path (its parent folder created) and None, since zarr takes
+        no storage options for a local path.
 
     Example:
-        uri, opts = get_azure_uri_and_options("echodata/test/data.zarr")
+        uri, opts = get_azure_uri_and_options("test/data.zarr")
         ds.to_zarr(uri, storage_options=opts, mode="w")
     """
+    if is_local_storage():
+        dest = _local_resolve(path, container)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return str(dest), None
+
     conn_str, default_container = get_azure_credentials(connection_string)
     container = container or default_container
     uri = f"abfs://{container}/{path}"
@@ -176,14 +250,20 @@ def get_azure_zarr_store(
         is kept for callers that need a mapping object.
 
     Args:
-        path: Path within the container (e.g., "echodata/campaign/file.zarr")
+        path: Path within the container (e.g., "campaign/converted/file.zarr")
         container: Container name (default: from credentials)
         mode: Access mode - "r" (read), "w" (write), "a" (append)
         connection_string: Explicit connection string.
 
     Returns:
-        fsspec.FSMap usable by xarray's ``to_zarr()``.
+        fsspec.FSMap usable by xarray's ``to_zarr()``; in local mode, the
+        local path, its parent folder created.
     """
+    if is_local_storage():
+        dest = _local_resolve(path, container)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return str(dest)
+
     _conn_str, default_container = get_azure_credentials(connection_string)
     container = container or default_container
 
@@ -205,8 +285,11 @@ def get_zarr_store_uri(
         connection_string: Explicit connection string.
 
     Returns:
-        URI like "abfs://container/path"
+        URI like "abfs://container/path"; the local path in local mode.
     """
+    if is_local_storage():
+        return str(_local_resolve(path, container))
+
     _, default_container = get_azure_credentials(connection_string)
     container = container or default_container
     return f"abfs://{container}/{path}"
@@ -371,18 +454,24 @@ def save_dataset_to_azure(
         container: Azure container (default: from credentials)
 
     Returns:
-        Azure URI of saved zarr store
+        Azure URI of saved zarr store; the local path in local mode.
     """
     uri, storage_opts = get_azure_uri_and_options(
         zarr_path, container=container, connection_string=connection_string,
     )
 
-    logger.info(f"Saving dataset to Azure: {uri}")
+    logger.info(f"Saving dataset to {uri}")
     import xarray as xr_mod
     if isinstance(dataset, xr_mod.Dataset):
         from oceanstream.echodata.utils.encoding import fix_chunking
         dataset = fix_chunking(dataset)
-    dataset.to_zarr(uri, storage_options=storage_opts, mode="w")
+    if is_local_storage():
+        import dask
+
+        with dask.config.set(scheduler="synchronous"):
+            dataset.to_zarr(uri, mode="w")
+    else:
+        dataset.to_zarr(uri, storage_options=storage_opts, mode="w")
 
     return uri
 
@@ -455,15 +544,17 @@ def open_sv_from_azure(
     else:
         raise ValueError("Provide either zarr_path or both campaign_id and filename.")
 
-    conn_str, default_container = get_azure_credentials(connection_string)
-    container = container or default_container
-    full_path = f"abfs://{container}/{path}"
+    if is_local_storage():
+        full_path = str(_local_resolve(path, container))
+        open_kw: dict = {}
+    else:
+        conn_str, default_container = get_azure_credentials(connection_string)
+        container = container or default_container
+        full_path = f"abfs://{container}/{path}"
+        open_kw = {"storage_options": {"connection_string": conn_str}}
 
-    logger.info(f"Opening Sv from Azure: {full_path}")
+    logger.info(f"Opening Sv from {full_path}")
 
-    storage_options = {"connection_string": conn_str}
-
-    open_kw: dict = {"storage_options": storage_options}
     if chunks:
         open_kw["chunks"] = chunks
 
@@ -501,10 +592,13 @@ def list_campaign_data(
         List of zarr store paths
     """
     fs = get_azure_filesystem(connection_string)
-    _, default_container = get_azure_credentials(connection_string)
-    container = container or default_container
-    
-    base_path = f"{container}/echodata/{campaign_id}"
+    if not container:
+        if is_local_storage():
+            container = os.environ.get("AZURE_CONTAINER_NAME", "oceanstream-data")
+        else:
+            _, container = get_azure_credentials(connection_string)
+
+    base_path = f"{container}/{campaign_id}"
     if stage:
         base_path = f"{base_path}/{stage}"
     
@@ -545,7 +639,16 @@ def ensure_container_exists(
     connection_string: str | None = None,
     public_access: str | None = None,
 ) -> None:
-    """Create the Azure Blob container if it does not already exist."""
+    """Create the Azure Blob container if it does not already exist.
+
+    In local mode, creates the container's folder under the local root.
+    """
+    if is_local_storage():
+        dest = _get_local_root() / container_name
+        dest.mkdir(parents=True, exist_ok=True)
+        logger.info("Local output directory: %s", dest)
+        return
+
     from azure.storage.blob import BlobServiceClient
 
     conn_str = (
@@ -679,7 +782,17 @@ def upload_file_to_blob(
     container_name: str,
     connection_string: str | None = None,
 ) -> None:
-    """Upload a local file to Azure Blob Storage."""
+    """Upload a local file to Azure Blob Storage.
+
+    In local mode, copies it to ``{root}/{container_name}/{blob_path}``.
+    """
+    if is_local_storage():
+        dest = _local_resolve(blob_path, container_name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local_path, dest)
+        logger.info("Copied %s to %s", Path(local_path).name, dest)
+        return
+
     from azure.storage.blob import BlobServiceClient
 
     conn_str = (
@@ -697,6 +810,41 @@ def upload_file_to_blob(
 
 
 # ── Internal helpers ────────────────────────────────────────────────
+
+
+class _LocalListFS:
+    """The part of the fsspec filesystem interface the listing helpers use, on a local root.
+
+    ``get_azure_filesystem()`` returns it in local mode, so ``list_zarr_files``
+    and ``list_campaign_data`` work without adlfs. Paths are relative to the root.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def ls(self, path: str, detail: bool = False) -> list:
+        local = self._root / path
+        if not local.exists():
+            return []
+        items = []
+        for p in sorted(local.iterdir()):
+            rel = str(p.relative_to(self._root))
+            if detail:
+                items.append({
+                    "name": rel,
+                    "type": "directory" if p.is_dir() else "file",
+                    "size": p.stat().st_size if p.is_file() else 0,
+                })
+            else:
+                items.append(rel)
+        return items
+
+    def isdir(self, path: str) -> bool:
+        return (self._root / path).is_dir()
+
+    def get_mapper(self, path: str):
+        """The local path, which xarray's ``to_zarr`` accepts."""
+        return str(self._root / path)
 
 
 def _netcdf_encoding(ds: "xr.Dataset", compression_level: int = 5) -> dict:

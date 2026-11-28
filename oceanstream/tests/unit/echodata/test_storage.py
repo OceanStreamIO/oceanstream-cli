@@ -78,28 +78,28 @@ class TestBuildEchodataPath:
         from oceanstream.echodata.storage import build_echodata_path
 
         path = build_echodata_path("campaign_1", "file_001", stage="converted")
-        assert path == "echodata/campaign_1/converted/file_001.zarr"
+        assert path == "campaign_1/converted/file_001.zarr"
 
     def test_build_path_calibrated(self):
         """Test building path for calibrated stage."""
         from oceanstream.echodata.storage import build_echodata_path
 
         path = build_echodata_path("TPOS_2023", "sd1030_20230101", stage="calibrated")
-        assert path == "echodata/TPOS_2023/calibrated/sd1030_20230101.zarr"
+        assert path == "TPOS_2023/calibrated/sd1030_20230101.zarr"
 
     def test_build_path_products(self):
         """Test building path for products stage."""
         from oceanstream.echodata.storage import build_echodata_path
 
         path = build_echodata_path("test_campaign", "mvbs_output", stage="products")
-        assert path == "echodata/test_campaign/products/mvbs_output.zarr"
+        assert path == "test_campaign/products/mvbs_output.zarr"
 
     def test_build_path_strips_extension(self):
         """Test that file extensions are stripped from filename."""
         from oceanstream.echodata.storage import build_echodata_path
 
         path = build_echodata_path("campaign", "file.raw", stage="converted")
-        assert path == "echodata/campaign/converted/file.zarr"
+        assert path == "campaign/converted/file.zarr"
 
 
 class TestGetZarrStoreUri:
@@ -221,41 +221,41 @@ class TestGetAzureZarrStore:
 class TestSaveEchodataToAzure:
     """Tests for save_echodata_to_azure function."""
 
-    @patch.dict("os.environ", {"AZURE_CONNECTION_STRING": "test-conn"}, clear=True)
-    @patch("oceanstream.echodata.storage.get_azure_zarr_store")
-    @patch("oceanstream.echodata.storage.get_zarr_store_uri")
-    def test_save_echodata(self, mock_uri, mock_store):
-        """Test saving EchoData to Azure."""
+    @patch.dict(
+        "os.environ",
+        {"AZURE_CONNECTION_STRING": "test-conn", "AZURE_CONTAINER_NAME": "container"},
+        clear=True,
+    )
+    def test_save_echodata(self):
+        """The EchoData tree is written to {container}/{campaign}/converted."""
         from oceanstream.echodata.storage import save_echodata_to_azure
 
         mock_echodata = MagicMock()
         mock_echodata.source_file = "/path/to/raw_file.raw"
-        mock_store.return_value = MagicMock()
-        mock_uri.return_value = "abfs://container/echodata/campaign/converted/raw_file.zarr"
 
         result = save_echodata_to_azure(mock_echodata, campaign_id="campaign")
 
-        mock_echodata.to_zarr.assert_called_once()
-        assert result == "abfs://container/echodata/campaign/converted/raw_file.zarr"
+        expected = "abfs://container/campaign/converted/raw_file.zarr"
+        assert result == expected
+        mock_echodata._tree.to_zarr.assert_called_once_with(
+            expected, mode="w", storage_options={"connection_string": "test-conn"}
+        )
+        assert mock_echodata.converted_raw_path == expected
 
     @patch.dict("os.environ", {"AZURE_CONNECTION_STRING": "test-conn"}, clear=True)
-    @patch("oceanstream.echodata.storage.get_azure_zarr_store")
-    @patch("oceanstream.echodata.storage.get_zarr_store_uri")
-    def test_save_echodata_custom_filename(self, mock_uri, mock_store):
+    def test_save_echodata_custom_filename(self):
         """Test saving EchoData with custom filename."""
         from oceanstream.echodata.storage import save_echodata_to_azure
 
         mock_echodata = MagicMock()
         mock_echodata.source_file = None
-        mock_store.return_value = MagicMock()
-        mock_uri.return_value = "abfs://container/echodata/camp/converted/custom.zarr"
 
         result = save_echodata_to_azure(
-            mock_echodata, campaign_id="camp", filename="custom"
+            mock_echodata, campaign_id="camp", filename="custom", overwrite=False
         )
 
-        mock_store.assert_called_once()
-        assert "custom" in result
+        assert result.endswith("/camp/converted/custom.zarr")
+        assert mock_echodata._tree.to_zarr.call_args.kwargs["mode"] == "w-"
 
 
 class TestSaveSvToAzure:
@@ -468,6 +468,53 @@ class TestLocalStorage:
             loaded["Sv"].values, ds["Sv"].values
         )
         loaded.close()
+
+    def test_save_echodata_local(self, tmp_path: Path):
+        """save_echodata_to_azure writes the tree under the local root."""
+        import xarray as xr
+
+        from oceanstream.echodata.storage import save_echodata_to_azure, use_local_storage
+
+        use_local_storage(tmp_path)
+        mock_echodata = MagicMock()
+        mock_echodata._tree = xr.DataTree.from_dict(
+            {"/": xr.Dataset(attrs={"title": "t"}), "/Sonar": xr.Dataset({"x": ("i", [1, 2])})}
+        )
+
+        result = save_echodata_to_azure(
+            mock_echodata, campaign_id="camp", filename="f", container="ctr"
+        )
+
+        assert result == str(tmp_path / "ctr" / "camp" / "converted" / "f.zarr")
+        tree = xr.open_datatree(result, engine="zarr")
+        assert list(tree["Sonar"]["x"].values) == [1, 2]
+
+    def test_list_campaign_data_finds_saved_stores(self, tmp_path: Path):
+        """list_campaign_data lists the stores save_sv_to_azure writes."""
+        import numpy as np
+        import xarray as xr
+
+        from oceanstream.echodata.storage import (
+            list_campaign_data,
+            save_product_to_azure,
+            save_sv_to_azure,
+            use_local_storage,
+        )
+
+        use_local_storage(tmp_path)
+        ds = xr.Dataset({"Sv": (["ping_time", "range_sample"], np.zeros((2, 3)))})
+        save_sv_to_azure(ds, campaign_id="camp", filename="a", container="ctr")
+        save_product_to_azure(
+            ds, campaign_id="camp", filename="a", product_type="mvbs", container="ctr"
+        )
+
+        assert list_campaign_data("camp", stage="calibrated", container="ctr") == [
+            "ctr/camp/calibrated/a_Sv.zarr"
+        ]
+        assert sorted(list_campaign_data("camp", container="ctr")) == [
+            "ctr/camp/calibrated/a_Sv.zarr",
+            "ctr/camp/products/a_mvbs.zarr",
+        ]
 
     # ── ensure_container_exists ──────────────────────────────────
 
