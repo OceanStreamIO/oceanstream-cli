@@ -1,8 +1,8 @@
 # OceanStream Skills Reference
 
-> **Package**: `oceanstream` 1.0.0rc1 | **Python**: 3.11–3.13 | **License**: MIT
+> **Package**: `oceanstream` 1.0.0rc2 | **Python**: 3.11–3.13 | **License**: MIT
 >
-> **Install**: `pip install "oceanstream==1.0.0rc1"`
+> **Install**: `pip install "oceanstream==1.0.0rc2"`
 >
 > Reference for AI agents using the OceanStream CLI and Python library in other projects. Checked against `main` at bb394fb.
 
@@ -29,20 +29,20 @@ OceanStream converts raw oceanographic sensor data into Hive-partitioned Parquet
 
 ## Installation
 
-Release candidates install only when named; without `==1.0.0rc1` pip installs 0.1.1 (January 2026), which lacks most of what this file describes.
+Release candidates install only when named; without `==1.0.0rc2` pip installs 0.1.1 (January 2026), which lacks most of what this file describes.
 
 ```bash
-pip install "oceanstream==1.0.0rc1"
+pip install "oceanstream==1.0.0rc2"
 
 # With extras
-pip install "oceanstream[echodata,echodata-viz]==1.0.0rc1"
+pip install "oceanstream[echodata,echodata-viz]==1.0.0rc2"
 
 # Unreleased code from GitHub
 pip install "oceanstream @ git+https://github.com/OceanStreamIO/oceanstream-cli.git"
 
 # Verify
 oceanstream --help
-python -c "import oceanstream; print(oceanstream.__version__)"   # 1.0.0rc1
+python -c "import oceanstream; print(oceanstream.__version__)"   # 1.0.0rc2
 ```
 
 A plain install covers `process geotrack`, the Python `convert`, and NMEA and CTD inputs: geopandas, shapely, pynmea2 and seabirdscientific (2.7.0 to 2.7.8) are core dependencies.
@@ -161,7 +161,7 @@ oceanstream process echodata plot --input-source ./out/SE2204/echodata/sv -o ./o
 ```
 
 - `--calibration-file` reads the Saildrone `.xlsx` format. An Echoview `.ecs` file raises an error after the conversion has run; in Python, `oceanstream.echodata.calibrate.ecs.build_cal_params_from_ecs()` handles `.ecs`.
-- `convert --compute-sv` computes Sv after calibration and enrichment and writes `<name>_Sv.zarr` to `<output-dir>/sv`, or `<output-dir>/<campaign>/echodata/sv` with `--campaign-id`; pass that folder to `compute-mvbs` and the later commands. 1.0.0rc1 ignores the flag: run `compute-sv` there. `--enrich-environment` needs `--geoparquet-dir`, and is a usage error without it (1.0.0rc1 skips the step). Each converted store gets per-ping `temperature`, `salinity` and `sound_speed` in `Environment` from the campaign's `TEMP_SBE37_MEAN`/`SAL_SBE37_MEAN`, and positions in `Platform`. The store is rewritten in place before Sv is computed, so `--compute-sv` and `compute-sv` use that sound speed, ping by ping (1.0.0rc1 uses its mean).
+- `convert --compute-sv` computes Sv after calibration and enrichment and writes `<name>_Sv.zarr` to `<output-dir>/sv`, or `<output-dir>/<campaign>/echodata/sv` with `--campaign-id`; pass that folder to `compute-mvbs` and the later commands. `--enrich-environment` needs `--geoparquet-dir`, and is a usage error without it. Each converted store gets per-ping `temperature`, `salinity` and `sound_speed` in `Environment` from the campaign's `TEMP_SBE37_MEAN`/`SAL_SBE37_MEAN`, and positions in `Platform`. The store is rewritten in place before Sv is computed, so `--compute-sv` and `compute-sv` use that sound speed, ping by ping.
 - `compute-sv` without `-o` writes `<stem>.Sv.zarr` beside the input; the later steps then miss the `*_Sv.zarr` pattern and take every `*.zarr` in the folder, raw stores included.
 - No CLI command runs the whole chain. In Python, `EchodataProcessor.run()` does (below). `oceanstream hpc` runs `scripts/batch_processing/process_from_raw.py`, a separate pipeline script, one day per job on a Slurm cluster over SSH.
 - `process echodata presets list|show|match|check|path`: the library of denoise parameter presets the HPC pipeline uses.
@@ -817,9 +817,9 @@ print(f"Sensors: {[s['name'] for s in collection['summaries'].get('instruments',
 
 **`ArrowNotImplementedError: Function 'greater_equal' has no kernel matching input types (string, ...)`**: partition values are strings; filter with `==` or `in` on values like `lat_20_22`.
 
-**`ModuleNotFoundError: No module named 'geopandas'`**: the installed oceanstream predates 1.0.0rc1, where geopandas became a core dependency. Run `pip install "oceanstream==1.0.0rc1"`.
+**`ModuleNotFoundError: No module named 'geopandas'`**: the installed oceanstream predates 1.0.0rc1, where geopandas became a core dependency. Run `pip install "oceanstream==1.0.0rc2"`.
 
-**Echodata dependency error**: `pip install "oceanstream[echodata]==1.0.0rc1"` installs `oceanstream-echopype`, the OceanStreamIO fork of echopype. Run `pip uninstall echopype` first if upstream echopype is installed: both provide the `echopype` module. Check with `python -c "from oceanstream.echodata import EchodataProcessor"`.
+**Echodata dependency error**: `pip install "oceanstream[echodata]==1.0.0rc2"` installs `oceanstream-echopype`, the OceanStreamIO fork of echopype. Run `pip uninstall echopype` first if upstream echopype is installed: both provide the `echopype` module. Check with `python -c "from oceanstream.echodata import EchodataProcessor"`.
 
 ### Debug Mode
 
@@ -835,7 +835,7 @@ cat ~/.oceanstream/campaigns/TPOS_2023/campaign.json
 
 | Task | Command/Code |
 |------|--------------|
-| Install | `pip install "oceanstream==1.0.0rc1"` |
+| Install | `pip install "oceanstream==1.0.0rc2"` |
 | Convert CSV → Parquet | `oceanstream process geotrack convert --input-source ./data --output-dir ./out --campaign-id ID --provider noaa_pmel --yes` |
 | Dry run analysis | `oceanstream process geotrack convert --dry-run --input-source ./data --provider noaa_pmel -v` |
 | Tiles from output | `oceanstream process geotrack tiles --geoparquet-dir ./out/ID` |
@@ -848,4 +848,4 @@ cat ~/.oceanstream/campaigns/TPOS_2023/campaign.json
 
 ---
 
-*OceanStream 1.0.0rc1 (`main`, bb394fb) | [Source](https://github.com/OceanStreamIO/oceanstream-cli) | [Website](https://oceanstream.io)*
+*OceanStream 1.0.0rc2 | [Source](https://github.com/OceanStreamIO/oceanstream-cli) | [Website](https://oceanstream.io)*

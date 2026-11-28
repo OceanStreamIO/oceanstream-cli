@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0rc2 (2026-11-28)
+
+Fixes to 1.0.0rc1. Install it by naming the version: `pip install "oceanstream==1.0.0rc2"`. The `echodata` extra still installs oceanstream-echopype 0.11.1a3.
 
 - `process echodata convert --compute-sv` computes Sv after conversion, calibration and enrichment, writing `<name>_Sv.zarr` to `<output-dir>/sv` (`<output-dir>/<campaign>/echodata/sv` with `--campaign-id`). 1.0.0rc1 accepted the flag and ignored it.
 - `detect_seabed(method="blackwell")` follows Blackwell et al. (2019) and echopy: squared averaged angles flag the seabed, and Sv patches above the median Sv of the flagged samples, and at least `tSv`, that touch them are seabed. Defaults are echopy's (`ttheta` 702, `tphi` 282, `wtheta` 28, `wphi` 52) except `tSv`, -55 dB. 1.0.0rc1 stopped with an IndexError on Sv stores as echopype writes them, ignored `tSv` and put the seabed at `r0`.
