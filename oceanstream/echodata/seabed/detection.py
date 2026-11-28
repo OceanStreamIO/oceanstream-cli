@@ -1668,127 +1668,132 @@ def compute_seabed_stats(ds: xr.Dataset, result: SeabedDetectionResult) -> dict:
 # =========================================================================
 
 
+#: Degrees to the units of EK60 raw angle data, for a transducer of angle
+#: sensitivity 22 (ES38B): electrical angle = 22 x mechanical, 128 steps per 180°.
+#: Blackwell et al. set their thresholds in these units.
+_BLACKWELL_ANGLE_SCALE = 22.0 * 128.0 / 180.0
+
+
+def _channel_2d(ds: xr.Dataset, name: str, channel: str) -> np.ndarray:
+    """``ds[name]`` for one channel as a (ping_time, range) array."""
+    da = ds[name]
+    if "channel" in da.dims:
+        da = da.sel(channel=channel) if channel in da.channel.values else da.isel(channel=0)
+    other = [d for d in da.dims if d != "ping_time"]
+    return np.asarray(da.transpose("ping_time", *other).values, dtype=float)
+
+
+def _nan_box_mean(values: np.ndarray, window: int) -> np.ndarray:
+    """Mean over a ``window`` x ``window`` box, ignoring NaN; NaN where the box has no data."""
+    from scipy.ndimage import uniform_filter
+
+    valid = np.isfinite(values)
+    total = uniform_filter(np.where(valid, values, 0.0), size=window, mode="reflect")
+    share = uniform_filter(valid.astype(float), size=window, mode="reflect")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(share > 1e-9, total / share, np.nan)
+
+
 def detect_seabed_blackwell(
     ds: xr.Dataset,
     channel: Optional[str] = None,
     r0: float = 10,
     r1: float = 1000,
-    tSv: float = -35.0,
-    ttheta: float = 5.0,
-    tphi: float = 5.0,
-    wtheta: int = 3,
-    wphi: int = 3,
+    tSv: float = -55.0,
+    ttheta: float = 702.0,
+    tphi: float = 282.0,
+    wtheta: int = 28,
+    wphi: int = 52,
 ) -> SeabedDetectionResult:
-    """Detect aliased seabed using split-beam angle analysis.
+    """Detect the seabed, including aliased seabed echoes, from split-beam angles and Sv.
 
-    Based on Blackwell et al. (2019), "Aliased seabed detection in fisheries
-    acoustic data" (https://arxiv.org/abs/1904.10736).
+    Blackwell et al. (2019), "Aliased seabed detection in fisheries acoustic
+    data" (https://arxiv.org/abs/1904.10736), as implemented in echopy's
+    ``mask_seabed.blackwell``:
 
-    This method uses the along-ship and athwart-ship angle fields from
-    split-beam echosounders.  High angle variability indicates impedance
-    discontinuities (seabed reflections, including aliased bottom echoes).
+    1. The angles, in degrees, are scaled to EK60 raw angle units
+       (x 22 x 128 / 180) and averaged over ``wtheta`` and ``wphi`` boxes of
+       pings by samples, ignoring missing samples.
+    2. Between ``r0`` and ``r1``, a sample is angle-flagged where the squared
+       average along-ship angle exceeds ``ttheta`` or the squared average
+       athwart-ship angle exceeds ``tphi``.
+    3. The Sv threshold is the median Sv of the angle-flagged samples, in the
+       linear domain, and never below ``tSv``.
+    4. Connected patches of Sv above that threshold that touch an
+       angle-flagged sample are seabed; the seabed of a ping is the shallowest
+       seabed sample.
 
     Parameters
     ----------
     ds : xr.Dataset
-        Dataset with ``Sv``, ``angle_alongship``, and ``angle_athwartship``.
+        Dataset with ``Sv``, ``echo_range``, ``angle_alongship`` and
+        ``angle_athwartship`` (degrees), as echopype's ``compute_Sv`` and
+        ``add_splitbeam_angle`` write them.
     channel : str, optional
-        Channel to use.  If None, first channel is used.
-    r0 : float
-        Minimum depth (m) for seabed search.
-    r1 : float
-        Maximum depth (m) for seabed search.
+        Channel name or part of one. If None, the first channel is used.
+    r0, r1 : float
+        Search range (m).
     tSv : float
-        Sv threshold (dB) above which a sample is a seabed candidate.
-    ttheta : float
-        Along-ship angle threshold for seabed classification.
-    tphi : float
-        Athwart-ship angle threshold for seabed classification.
-    wtheta : int
-        Window size for the along-ship mean-square convolution.
-    wphi : int
-        Window size for the athwart-ship mean-square convolution.
+        Lowest Sv threshold (dB). echopy uses -75 dB; on JR179's EK60 record
+        that lets range-amplified noise below 700 m join the seabed patch, and
+        -55 dB put the seabed within 5 m of ``ariza``'s on 88% of pings.
+    ttheta, tphi : float
+        Thresholds for the squared, averaged along-ship and athwart-ship
+        angles, in raw angle units squared.
+    wtheta, wphi : int
+        Side, in pings and samples, of the along-ship and athwart-ship
+        averaging boxes.
 
     Returns
     -------
     SeabedDetectionResult
-
-    Notes
-    -----
-    Requires ``angle_alongship`` and ``angle_athwartship`` variables in the
-    dataset — these come from split-beam echosounder data with echopype's
-    ``add_splitbeam_angle`` consolidation step.
     """
-    try:
-        import dask.array as da
-        from scipy.ndimage import convolve
-    except ImportError as e:
-        raise ImportError(
-            "dask and scipy are required for Blackwell seabed detection"
-        ) from e
+    from scipy import ndimage
 
-    range_arr, range_dim = _get_range_array(ds)
-    ds_ch, channel_name = _select_channel(ds, channel)
+    for name in ("angle_alongship", "angle_athwartship"):
+        if name not in ds.data_vars:
+            raise ValueError(
+                f"Blackwell method requires '{name}' variable. "
+                "Use echopype add_splitbeam_angle() first."
+            )
 
-    # Validate required angle variables
-    if "angle_alongship" not in ds_ch.data_vars:
+    sv, range_1d, channel_name = _get_sv_2d(ds, channel)
+    theta = _channel_2d(ds, "angle_alongship", channel_name) * _BLACKWELL_ANGLE_SCALE
+    phi = _channel_2d(ds, "angle_athwartship", channel_name) * _BLACKWELL_ANGLE_SCALE
+    if theta.shape != sv.shape or phi.shape != sv.shape:
         raise ValueError(
-            "Blackwell method requires 'angle_alongship' variable. "
-            "Use echopype add_splitbeam_angle() first."
-        )
-    if "angle_athwartship" not in ds_ch.data_vars:
-        raise ValueError(
-            "Blackwell method requires 'angle_athwartship' variable. "
-            "Use echopype add_splitbeam_angle() first."
+            f"Angle arrays {theta.shape}, {phi.shape} do not match Sv {sv.shape}"
         )
 
-    sv_data = ds_ch["Sv"]
-    theta = ds_ch["angle_alongship"].copy()
-    phi = ds_ch["angle_athwartship"].copy()
+    n_pings, n_range = sv.shape
+    in_range = np.isfinite(range_1d) & (range_1d >= r0) & (range_1d <= r1)
+    recorded = np.isfinite(sv)
+    with np.errstate(invalid="ignore"):
+        angle_mask = (
+            (_nan_box_mean(theta, wtheta) ** 2 > ttheta)
+            | (_nan_box_mean(phi, wphi) ** 2 > tphi)
+        ) & in_range[None, :] & recorded
 
-    # Scale angles per raw EK convention
-    scaling_factor = (22.0 * 128.0) / 180.0
-    theta = theta * scaling_factor
-    phi = phi * scaling_factor
+    seabed_mask = np.zeros_like(angle_mask)
+    sv_threshold = float("nan")
+    if angle_mask.any():
+        median_lin = np.nanmedian(10.0 ** (sv[angle_mask] / 10.0))
+        sv_threshold = 10.0 * np.log10(median_lin) if median_lin > 0 else np.inf
+        sv_threshold = max(sv_threshold, tSv)
+        with np.errstate(invalid="ignore"):
+            sv_mask = (sv > sv_threshold) & in_range[None, :]
+        items, _ = ndimage.label(sv_mask, ndimage.generate_binary_structure(2, 2))
+        touched = np.unique(items[angle_mask])
+        touched = touched[touched != 0]
+        seabed_mask = np.isin(items, touched)
 
-    # Convolve to compute local mean-square in along-ship direction
-    theta_np = theta.values if not isinstance(theta.data, da.Array) else theta.values
-    phi_np = phi.values if not isinstance(phi.data, da.Array) else phi.values
+    has_seabed = seabed_mask.any(axis=1)
+    first = np.argmax(seabed_mask, axis=1)
+    seabed_idx = np.where(has_seabed, first, np.nan)
+    seabed_depth_vals = np.where(has_seabed, range_1d[first], np.nan)
 
-    kernel_theta = np.ones((wtheta, wtheta), dtype=float) / wtheta**2
-    kernel_phi = np.ones((wphi, wphi), dtype=float) / wphi**2
-
-    theta_conv = convolve(theta_np, kernel_theta, mode="nearest")
-    phi_conv = convolve(phi_np, kernel_phi, mode="nearest")
-
-    # Seabed candidate: angle exceeds threshold
-    angle_mask = (theta_conv > ttheta) | (phi_conv > tphi)
-
-    # Apply depth gate
-    if "channel" in range_arr.dims:
-        range_1d = range_arr.isel(channel=0).values
-    elif range_arr.ndim > 1:
-        range_1d = range_arr.isel(ping_time=0).values
-    else:
-        range_1d = range_arr.values
-
-    depth_gate = (range_1d >= r0) & (range_1d <= r1)
-    angle_mask[:, ~depth_gate] = False
-
-    # Find first seabed sample per ping (first True in depth axis)
-    n_pings, n_range = angle_mask.shape
-    seabed_idx = np.full(n_pings, np.nan)
-    seabed_depth_vals = np.full(n_pings, np.nan)
-
-    for i in range(n_pings):
-        candidates = np.where(angle_mask[i])[0]
-        if len(candidates) > 0:
-            idx = candidates[0]
-            seabed_idx[i] = idx
-            seabed_depth_vals[i] = range_1d[idx]
-
-    n_detected = int(np.sum(~np.isnan(seabed_depth_vals)))
-    ping_time = ds_ch["ping_time"] if "ping_time" in ds_ch.coords else ds_ch.coords[list(ds_ch.dims)[0]]
+    n_detected = int(has_seabed.sum())
+    ping_time = ds["ping_time"]
 
     seabed_depth_da = xr.DataArray(
         seabed_depth_vals,
@@ -1815,6 +1820,8 @@ def detect_seabed_blackwell(
             "r0": r0, "r1": r1,
             "tSv": tSv, "ttheta": ttheta, "tphi": tphi,
             "wtheta": wtheta, "wphi": wphi,
+            "angle_flagged_samples": int(angle_mask.sum()),
+            "sv_threshold": sv_threshold,
         },
     )
 

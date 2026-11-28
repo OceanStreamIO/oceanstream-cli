@@ -1114,3 +1114,65 @@ def test_a_seabed_beyond_the_first_pings_range_is_found():
     depth = detect_seabed_interleaved(ds, pick="edge").seabed_depth.values
     assert np.isfinite(depth[3:]).all()
     assert np.all(np.abs(depth[3:] - 1060.0) <= 0.5)
+
+
+def _split_beam_dataset(seabed_angle: float = 3.0, seabed_sv: float = -20.0, seed: int = 0):
+    """Sv and split-beam angles as echopype writes them: echo_range per channel and ping.
+
+    The seabed slopes from 300 m to 360 m. Angles are random in the water column and
+    steady on the seabed, where the echo comes from off the beam's axis.
+    """
+    rng = np.random.default_rng(seed)
+    n_pings, n_samples, dr = 120, 1000, 0.5
+    r = np.arange(n_samples) * dr
+    seabed = np.linspace(300.0, 360.0, n_pings)
+    below = r[None, :] >= seabed[:, None]
+    # The seabed echo peaks at its top and fades 0.5 dB a metre below it
+    fade = 0.5 * (r[None, :] - seabed[:, None])
+    sv = np.where(below, seabed_sv - fade, -90.0) + rng.normal(0, 1, (n_pings, n_samples))
+    theta = np.where(below, seabed_angle, rng.normal(0, 4, (n_pings, n_samples)))
+    phi = np.where(below, 0.0, rng.normal(0, 4, (n_pings, n_samples)))
+    echo_range = np.broadcast_to(r, (n_pings, n_samples)).copy()
+    # A shorter recorded range on the first ping, as with EK80 auto range
+    echo_range[0, 900:] = np.nan
+    sv[0, 900:] = np.nan
+    as_3d = lambda a: (("channel", "ping_time", "range_sample"), a[None])
+    return xr.Dataset(
+        {
+            "Sv": as_3d(sv),
+            "echo_range": as_3d(echo_range),
+            "angle_alongship": as_3d(theta),
+            "angle_athwartship": as_3d(phi),
+        },
+        coords={
+            "channel": ["GPT  38 kHz ES38"],
+            "ping_time": np.datetime64("2024-01-01") + np.arange(n_pings) * np.timedelta64(1, "s"),
+            "range_sample": np.arange(n_samples),
+        },
+    ), seabed
+
+
+class TestBlackwell:
+    def test_finds_a_sloping_seabed_with_echo_range_per_ping(self):
+        ds, seabed = _split_beam_dataset()
+        result = detect_seabed(ds, method="blackwell")
+        assert result.pings_detected == len(seabed)
+        assert np.nanmax(np.abs(result.seabed_depth.values - seabed)) <= 1.0
+
+    def test_no_seabed_where_angles_are_random(self):
+        ds, _ = _split_beam_dataset(seabed_angle=0.0)
+        ds["angle_alongship"] = ds["angle_athwartship"]
+        result = detect_seabed(ds, method="blackwell")
+        assert result.pings_detected == 0
+
+    def test_tsv_is_applied(self):
+        ds, _ = _split_beam_dataset(seabed_sv=-60.0)
+        assert detect_seabed(ds, method="blackwell", tSv=-70).pings_detected > 0
+        result = detect_seabed(ds, method="blackwell", tSv=-50)
+        assert result.pings_detected == 0
+        assert result.params["sv_threshold"] == -50
+
+    def test_missing_angles_are_named(self):
+        ds, _ = _split_beam_dataset()
+        with pytest.raises(ValueError, match="angle_athwartship"):
+            detect_seabed(ds.drop_vars("angle_athwartship"), method="blackwell")
