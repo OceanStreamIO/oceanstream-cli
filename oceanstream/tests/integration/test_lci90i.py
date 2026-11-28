@@ -126,7 +126,8 @@ class TestWinchIntegration:
             # Read first row to verify data
             first_row = next(reader)
             assert first_row["device_id"] == "03RD"
-            assert float(first_row["tension_lbs"]) > 0
+            # The trawl winch stayed in on 14 June: 4.8 m of payout all day
+            assert float(first_row["wire_out_m"]) == pytest.approx(-4.8)
 
     def test_winch_data_values_reasonable(self, extracted_winch_data: Path) -> None:
         """Test that parsed winch data values are within reasonable ranges."""
@@ -142,14 +143,14 @@ class TestWinchIntegration:
         sample = random.sample(records, sample_size)
 
         for r in sample:
-            # Wire out should be reasonable (within ±10km for deep sea winches)
+            # Payout within ±10 km for deep-sea winches
             assert -10000 < r["wire_out_m"] < 10000
 
-            # Tension should be positive and reasonable (0-50000 lbs for typical winches)
-            assert 0 <= r["tension_lbs"] < 50000
+            # Tension up to 50,000 lbf; a winch at rest reads a little below zero
+            assert -1000 < r["tension_lbs"] < 50000
 
-            # Speed should be reasonable (±100 m/s max)
-            assert -100 < r["wire_speed_mps"] < 100
+            # Wire speed within ±5 m/s (300 m/min)
+            assert -5 < r["wire_speed_mps"] < 5
 
 
 @pytest.mark.skipif(

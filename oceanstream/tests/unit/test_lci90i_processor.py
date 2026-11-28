@@ -12,6 +12,7 @@ from oceanstream.sensors.processors.lci90i import (
     SENSOR_TYPE_WINCH,
     LCI90I_PATTERN,
     parse_winch_file,
+    parse_winch_line,
     winch_descriptor_processor,
     winch_raw_processor,
 )
@@ -27,39 +28,32 @@ SAMPLE_LINES = [
 ]
 
 
+def _rd_line(tension: str, speed: str, payout: str, checksum: int | None = None) -> str:
+    """A logged RD record; the checksum is computed unless given."""
+    body = f"03RD,2022-05-14T16:17:36.502,{tension},{speed},{payout},"
+    if checksum is None:
+        checksum = sum(body.encode("ascii"))
+    return f"2022-06-14T06:25:23.876888Z \x1e\x01{body}{checksum}"
+
+
 class TestLCI90IPattern:
-    """Tests for the LCI-90i data line regex pattern."""
+    """Tests for the LCI-90i RD record pattern."""
 
-    def test_pattern_matches_standard_line(self) -> None:
-        """Test pattern matches a standard winch data line."""
-        line = "2022-06-14T06:25:23.876888Z \x1e\x0103RD,2022-05-14T16:17:36.502,-0000168,00000000,-00004.8,2839"
-        match = LCI90I_PATTERN.match(line)
+    def test_pattern_reads_the_rd_fields(self) -> None:
+        match = LCI90I_PATTERN.match(SAMPLE_LINES[0])
         assert match is not None
-        groups = match.groups()
-        assert groups[0] == "2022-06-14T06:25:23.876888Z"  # timestamp_logged
-        assert groups[1] == "03RD"  # device_id
-        assert groups[2] == "2022-05-14T16:17:36.502"  # timestamp_instrument
-        assert groups[3] == "-0000168"  # wire_out
-        assert groups[4] == "00000000"  # turns
-        assert groups[5] == "-00004.8"  # speed
-        assert groups[6] == "2839"  # tension
-
-    def test_pattern_matches_negative_values(self) -> None:
-        """Test pattern matches line with negative wire_out and speed (typical payout)."""
-        line = (
-            "2022-06-14T12:00:00Z \x1e\x01WINCH,2022-06-14T12:00:00,-0001234,00000100,-00012.5,5000"
-        )
-        match = LCI90I_PATTERN.match(line)
-        assert match is not None
-        groups = match.groups()
-        assert groups[3] == "-0001234"  # negative wire_out (payout)
-        assert groups[5] == "-00012.5"  # negative speed (paying out)
+        assert match["time"] == "2022-06-14T06:25:23.876888Z"
+        assert match["device_id"] == "03RD"
+        assert match["time_instrument"] == "2022-05-14T16:17:36.502"
+        assert match["tension"] == "-0000168"
+        assert match["speed"] == "00000000"
+        assert match["payout"] == "-00004.8"
+        assert match["checksum"] == "2839"
 
     def test_pattern_matches_space_separator(self) -> None:
         """Test pattern matches line with just space separator (no control chars)."""
         line = "2022-06-14T06:25:23.876888Z 03RD,2022-05-14T16:17:36.502,-0000168,00000000,-00004.8,2839"
-        match = LCI90I_PATTERN.match(line)
-        assert match is not None
+        assert LCI90I_PATTERN.match(line) is not None
 
     def test_pattern_no_match_invalid_line(self) -> None:
         """Test pattern does not match invalid lines."""
@@ -68,9 +62,30 @@ class TestLCI90IPattern:
             "invalid data",
             "2022-06-14 not a valid timestamp",
             "# comment line",
+            # cut short before the payout, as some logged lines are
+            "2022-06-14T06:25:23.876888Z \x1e\x0103RD,2022-05-14T16:17:36.502,-0000168,00000000",
         ]
         for line in invalid_lines:
             assert LCI90I_PATTERN.match(line) is None
+
+
+class TestParseWinchLine:
+    """Field meanings, units and checksum of the RD record (LCI-90 manual, 6.6.4)."""
+
+    def test_tension_speed_and_payout(self) -> None:
+        record = parse_winch_line(_rd_line("00012500", "-0060.00", "000512.3"))
+        assert record["tension_lbs"] == 12500
+        assert record["wire_speed_mps"] == pytest.approx(-1.0)
+        assert record["wire_out_m"] == pytest.approx(512.3)
+
+    def test_sample_lines_pass_their_checksum(self) -> None:
+        for line in SAMPLE_LINES:
+            assert parse_winch_line(line) is not None
+
+    def test_a_record_with_a_wrong_checksum_is_skipped(self) -> None:
+        line = _rd_line("-0000168", "00000000", "-00004.8")
+        assert parse_winch_line(line) is not None
+        assert parse_winch_line(line[:-1] + str((int(line[-1]) + 1) % 10)) is None
 
 
 class TestParseWinchFile:
@@ -85,7 +100,6 @@ class TestParseWinchFile:
 
     def test_parse_file_with_valid_data(self, tmp_path: Path) -> None:
         """Test parsing a file with valid winch data."""
-        # Create test file with sample data (using control chars)
         test_file = tmp_path / "winch_test"
         content = "\r\n\n".join(SAMPLE_LINES[:2]) + "\r\n\n"
         test_file.write_text(content)
@@ -93,24 +107,24 @@ class TestParseWinchFile:
         records = parse_winch_file(test_file)
         assert len(records) == 2
 
-        # Check first record
         r = records[0]
         assert r["time"] == "2022-06-14T06:25:23.876888Z"
         assert r["device_id"] == "03RD"
         assert r["time_instrument"] == "2022-05-14T16:17:36.502"
-        assert r["wire_out_m"] == pytest.approx(-0.168, rel=1e-3)
-        assert r["turns"] == 0
-        assert r["wire_speed_mps"] == pytest.approx(-4.8, rel=1e-3)
-        assert r["tension_lbs"] == 2839
+        assert r["tension_lbs"] == -168
+        assert r["wire_speed_mps"] == 0
+        assert r["wire_out_m"] == pytest.approx(-4.8)
+        assert "turns" not in r
 
     def test_parse_file_skips_invalid_lines(self, tmp_path: Path) -> None:
         """Test that invalid lines are skipped."""
         test_file = tmp_path / "winch_mixed"
         content = (
             "# This is a comment\n"
-            "2022-06-14T06:25:23.876888Z \x1e\x0103RD,2022-05-14T16:17:36.502,-0000168,00000000,-00004.8,2839\r\n\n"
-            "invalid line\n"
-            "2022-06-14T06:25:24.000000Z \x1e\x0103RD,2022-05-14T16:17:37.000,-0000200,00000001,-00005.0,3000\r\n\n"
+            + SAMPLE_LINES[0] + "\r\n\n"
+            + "invalid line\n"
+            + _rd_line("-0000200", "00000001", "-00005.0") + "\r\n\n"
+            + _rd_line("-0000200", "00000001", "-00005.0", checksum=3000) + "\r\n\n"
         )
         test_file.write_text(content)
 
@@ -189,8 +203,7 @@ class TestWinchRawProcessor:
         header = lines[0]
         assert "time" in header
         assert "device_id" in header
-        assert "wire_out_m" in header
-        assert "tension_lbs" in header
+        assert header == "time,device_id,time_instrument,tension_lbs,wire_speed_mps,wire_out_m"
 
     def test_handles_empty_directory(self, tmp_path: Path) -> None:
         """Test processor handles directory with no winch files."""

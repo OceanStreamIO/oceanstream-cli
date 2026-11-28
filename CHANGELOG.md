@@ -9,6 +9,7 @@
 - `load_env_from_geoparquet` filters `time_range` on time columns without a zone, reads single files missing a mapped column, uses `storage_options`, and reads `https://` files.
 - `process echodata convert --enrich-environment` without `--geoparquet-dir` is a usage error. 1.0.0rc1 skipped the enrichment.
 - `read_ad2cp_velocity` reads AD2CP Average records beam by beam, as Nortek stores them; it takes cells, beams, coordinate system and velocity scaling from each record, and reads files with 12-byte packet headers. On echopype's Signature test files its velocity, amplitude and correlation match echopype's. 1.0.0rc1 read the data cell by cell.
+- The LCI-90i winch parser reads the RD record as the LCI-90 manual defines it: tension (lbf), speed (m/min, written as `wire_speed_mps` in m/s) and payout (`wire_out_m`, m), and skips records whose checksum fails. 1.0.0rc1 read tension ÷ 1000 as payout, speed as `turns`, payout as speed and the checksum as tension; the `turns` column is gone.
 - NMEA logs: rows stamped on a whole second keep their time. 1.0.0rc1 wrote them without a fraction, and in a log with fractional stamps, such as a 10 Hz log, those rows or the others lost their time.
 - NMEA logs of the same name in one run, such as `data/gnss.txt` in two archives, are converted to separate CSVs. 1.0.0rc1 wrote both to one CSV and lost the first log's rows.
 
