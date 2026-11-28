@@ -302,7 +302,9 @@ def process_nmea_raw(
     for point in data_points:
         ts = point["timestamp"]
         if ts not in merged_data:
-            merged_data[ts] = {"time": ts.isoformat()}
+            # Keep the fraction on whole seconds too: pandas parses the column
+            # with the first row's format and drops the rows that differ.
+            merged_data[ts] = {"time": ts.isoformat(timespec="microseconds")}
 
         # Merge fields (later values overwrite earlier ones)
         for key, value in point.items():

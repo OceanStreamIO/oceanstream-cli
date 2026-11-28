@@ -816,10 +816,17 @@ class GeotrackProcessor:
             self.log(f"found {len(nmea_files)} NMEA file(s), converting to CSV...")
             work_dir = Path.cwd() / ".oceanstream_work" / "nmea_conversions"
 
+            # Logs named alike (data/gnss.txt in two archives) would write the
+            # same CSV; later ones go to numbered subdirectories and keep their
+            # name, which the platform ID is taken from.
+            seen_names: dict[str, int] = {}
             for nmea_path in nmea_files:
+                name = nmea_path.stem.lower()
+                copies = seen_names.get(name, 0)
+                seen_names[name] = copies + 1
                 csv_path = _convert_nmea_to_csv(
                     nmea_path,
-                    work_dir,
+                    work_dir / str(copies + 1) if copies else work_dir,
                     verbose=self.verbose,
                     sentence_types=self._nmea_sentence_types,
                     sampling_interval=self._nmea_sampling_interval,

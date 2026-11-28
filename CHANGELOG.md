@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `process echodata convert --compute-sv` computes Sv after conversion, calibration and enrichment, writing `<name>_Sv.zarr` to `<output-dir>/sv` (`<output-dir>/<campaign>/echodata/sv` with `--campaign-id`). 1.0.0rc1 accepted the flag and ignored it.
+- NMEA logs: rows stamped on a whole second keep their time. 1.0.0rc1 wrote them without a fraction, and in a log with fractional stamps, such as a 10 Hz log, those rows or the others lost their time.
+- NMEA logs of the same name in one run, such as `data/gnss.txt` in two archives, are converted to separate CSVs. 1.0.0rc1 wrote both to one CSV and lost the first log's rows.
 
 ## 1.0.0rc1 (2026-11-22)
 

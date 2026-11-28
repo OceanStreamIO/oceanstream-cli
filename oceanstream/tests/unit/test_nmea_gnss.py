@@ -470,3 +470,58 @@ class TestEdgeCases:
             # But CSV should still be valid
             assert "speed_over_ground" in row
             assert "course_over_ground" in row
+
+
+def test_whole_second_timestamps_keep_their_time(tmp_path: Path):
+    """Rows stamped on a whole second parse with the same format as the rest."""
+    import pandas as pd
+
+    nmea_file = tmp_path / "ten_hz.txt"
+    gga = "$GPGGA,000000.00,3242.39160,N,11714.16410,W,1,10,0.8,10.0,M,,,*33"
+    nmea_file.write_text(
+        "".join(f"2024-02-17T00:00:00.{tenth}00000Z {gga}\n" for tenth in range(10))
+        + f"2024-02-17T00:00:01.000000Z {gga}\n"
+    )
+
+    output_file = tmp_path / "output.csv"
+    process_nmea_raw(nmea_file, output_file)
+
+    rows = pd.read_csv(output_file)
+    assert rows["time"].iloc[0] == "2024-02-17T00:00:00.000000+00:00"
+    times = pd.to_datetime(rows["time"], errors="coerce", utc=True)
+    assert times.notna().all()
+    assert len(times) == 11
+
+
+def test_logs_named_alike_convert_to_separate_csvs(tmp_path: Path, monkeypatch):
+    """Two archives holding data/gnss.txt give two CSVs, both named gnss.csv."""
+    import tarfile
+
+    from oceanstream.geotrack.processor import GeotrackProcessor
+    from oceanstream.providers import get_provider
+
+    monkeypatch.chdir(tmp_path)
+    inputs = tmp_path / "inputs"
+    for index, latitude in enumerate(["3242.39160", "3342.39160"]):
+        source = tmp_path / f"src{index}" / "data"
+        source.mkdir(parents=True)
+        body = f"GPGGA,000000.00,{latitude},N,11714.16410,W,1,10,0.8,10.0,M,,,"
+        checksum = 0
+        for char in body:
+            checksum ^= ord(char)
+        (source / "gnss.txt").write_text(
+            f"2024-02-17T00:00:0{index}.000000Z ${body}*{checksum:02X}\n"
+        )
+        inputs.mkdir(exist_ok=True)
+        with tarfile.open(inputs / f"cruise{index}.tar.gz", "w:gz") as archive:
+            archive.add(source, arcname="data")
+
+    processor = GeotrackProcessor(get_provider("generic"))
+    csv_files = processor.scan_input_source(inputs)
+
+    assert [path.name for path in csv_files] == ["gnss.csv", "gnss.csv"]
+    assert len({path.resolve() for path in csv_files}) == 2
+    latitudes = sorted(
+        float(next(csv.DictReader(path.open()))["latitude"]) for path in csv_files
+    )
+    assert latitudes == pytest.approx([32.706527, 33.706527])
