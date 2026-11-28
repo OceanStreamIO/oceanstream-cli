@@ -28,7 +28,7 @@ def convert_raw_file(
     use_dask: bool = True,
     chunks: Optional[dict] = None,
     save_zarr: bool = True,
-) -> Path:
+) -> Path | EchoData:
     """
     Convert a single raw echosounder file to EchoData Zarr format.
     
@@ -40,10 +40,11 @@ def convert_raw_file(
         sonar_model: "EK80" or "EK60"
         use_dask: Enable Dask for lazy loading
         chunks: Dask chunk sizes (default: {ping_time: 2000})
-        save_zarr: Whether to save to Zarr (False returns EchoData in memory)
+        save_zarr: Whether to save to Zarr. With False nothing is written,
+            and the EchoData is returned in memory.
     
     Returns:
-        Path to output Zarr store
+        Path to the output Zarr store, or the EchoData with ``save_zarr=False``
     
     Raises:
         FileNotFoundError: If raw_file doesn't exist
@@ -71,8 +72,6 @@ def convert_raw_file(
     
     chunks = chunks or DEFAULT_CHUNKS
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    
     zarr_path = output_dir / f"{raw_file.stem}.zarr"
     
     logger.info(f"Converting {raw_file.name} with sonar_model={sonar_model}")
@@ -82,15 +81,17 @@ def convert_raw_file(
         
         if echodata.beam is None:
             logger.warning(f"No beam data in {raw_file.name}, file may be corrupted or empty")
-            return zarr_path
+            return zarr_path if save_zarr else echodata
         
         if use_dask and chunks:
             echodata = echodata.chunk(chunks)
         
-        if save_zarr:
-            logger.info(f"Saving to {zarr_path}")
-            echodata.to_zarr(zarr_path, overwrite=True)
-        
+        if not save_zarr:
+            return echodata
+
+        logger.info(f"Saving to {zarr_path}")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        echodata.to_zarr(zarr_path, overwrite=True)
         return zarr_path
         
     except Exception as e:

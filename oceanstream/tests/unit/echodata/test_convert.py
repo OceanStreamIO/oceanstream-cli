@@ -12,6 +12,25 @@ RAW_DATA_DIR = PROJECT_ROOT / "raw_data" / "saildrone-ek80-raw"
 class TestConvertRawFile:
     """Tests for convert_raw_file function."""
 
+    def test_save_zarr_false_returns_the_echodata(self, tmp_path: Path):
+        """With save_zarr=False nothing is written and the EchoData comes back."""
+        pytest.importorskip("echopype")
+        from oceanstream.echodata.convert import convert_raw_file
+
+        raw_file = tmp_path / "D20240101-T000000.raw"
+        raw_file.touch()
+        echodata = MagicMock()
+        echodata.chunk.return_value = echodata
+        with patch("echopype.convert.api.open_raw", return_value=echodata):
+            result = convert_raw_file(raw_file, tmp_path / "out", save_zarr=False)
+            assert result is echodata
+            echodata.to_zarr.assert_not_called()
+            assert not (tmp_path / "out").exists()
+
+            path = convert_raw_file(raw_file, tmp_path / "out")
+            assert path == tmp_path / "out" / "D20240101-T000000.zarr"
+            echodata.to_zarr.assert_called_once_with(path, overwrite=True)
+
     def test_convert_requires_echopype(self, tmp_path: Path):
         """Convert should raise informative error when echopype missing."""
         from oceanstream.echodata.convert import convert_raw_file
