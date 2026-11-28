@@ -295,7 +295,8 @@ def compute_sv(
         import echopype as ep
     except ImportError as e:
         raise ImportError(
-            "echopype required for Sv computation. Install with: pip install echopype"
+            "echopype is required for Sv computation. "
+            'Install with: pip install "oceanstream[echodata]"'
         ) from e
     
     echodata_path = Path(echodata_path)

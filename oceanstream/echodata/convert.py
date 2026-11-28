@@ -60,7 +60,7 @@ def convert_raw_file(
     except ImportError as e:
         raise ImportError(
             "echopype is required for echodata processing. "
-            "Install with: pip install git+https://github.com/OceanStreamIO/echopype.git@oceanstream-integration"
+            'Install with: pip install "oceanstream[echodata]"'
         ) from e
     
     if not raw_file.exists():
@@ -203,8 +203,7 @@ def open_converted(zarr_path: Path) -> "EchoData":
         from echopype.echodata import EchoData
     except ImportError as e:
         raise ImportError(
-            "echopype is required. Install the fork: "
-            "pip install git+https://github.com/OceanStreamIO/echopype.git@oceanstream-integration"
+            'echopype is required. Install with: pip install "oceanstream[echodata]"'
         ) from e
     
     return EchoData.from_file(zarr_path)

@@ -149,8 +149,7 @@ def concatenate_daily(
         from echopype.echodata import EchoData
     except ImportError as e:
         raise ImportError(
-            "echopype is required. Install the fork: "
-            "pip install git+https://github.com/OceanStreamIO/echopype.git@oceanstream-integration"
+            'echopype is required. Install with: pip install "oceanstream[echodata]"'
         ) from e
     
     output_path = Path(output_path)

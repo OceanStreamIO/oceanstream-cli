@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `process echodata convert --compute-sv` computes Sv after conversion, calibration and enrichment, writing `<name>_Sv.zarr` to `<output-dir>/sv` (`<output-dir>/<campaign>/echodata/sv` with `--campaign-id`). 1.0.0rc1 accepted the flag and ignored it.
+
 ## 1.0.0rc1 (2026-11-22)
 
 Release candidate for 1.0.0. Changes since 0.1.1 (January 2026). Install it by naming the version: `pip install "oceanstream==1.0.0rc1"`.

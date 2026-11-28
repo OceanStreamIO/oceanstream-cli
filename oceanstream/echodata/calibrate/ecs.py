@@ -171,7 +171,8 @@ def parse_ecs(source: EcsSource, sonar_type: SonarType = "EK80") -> dict:
         from echopype.calibrate.ecs import ECSParser, ecs_ev2ep
     except ImportError as exc:
         raise ImportError(
-            "echopype is required to parse ECS files. Install with `pip install echopype`."
+            "echopype is required to parse ECS files. "
+            'Install with: pip install "oceanstream[echodata]"'
         ) from exc
 
     path, is_temp = _coerce_to_path(source)

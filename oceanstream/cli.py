@@ -1579,7 +1579,10 @@ if typer:
         compute_sv: bool = typer.Option(
             False,
             "--compute-sv",
-            help="Compute Sv after conversion.",
+            help=(
+                "Compute Sv after conversion, calibration and enrichment, as <name>_Sv.zarr in "
+                "<output-dir>/sv, or <output-dir>/<campaign>/echodata/sv with --campaign-id."
+            ),
         ),
         enrich_environment: bool = typer.Option(
             False,
@@ -1630,7 +1633,10 @@ if typer:
         if not raw_files:
             typer.echo(f"[echodata] No .raw files found in {input_source}")
             raise typer.Exit(code=1)
-        
+
+        # Sv stores go beside the converted stores' folder, as in EchodataProcessor.compute_sv
+        sv_dir = output_dir / campaign_id / "echodata" / "sv" if campaign_id else output_dir / "sv"
+
         if verbose:
             typer.echo(f"[echodata] Found {len(raw_files)} raw files")
             for f in raw_files[:5]:
@@ -1647,7 +1653,7 @@ if typer:
             typer.echo(f"Sonar model:     {sonar_model}")
             typer.echo(f"Calibration:     {calibration_file or '(none)'}")
             typer.echo(f"Raw files:       {len(raw_files)}")
-            typer.echo(f"Compute Sv:      {compute_sv}")
+            typer.echo(f"Compute Sv:      {compute_sv}" + (f" ({sv_dir})" if compute_sv else ""))
             typer.echo(f"Enrich env:      {enrich_environment}")
             typer.echo(f"Parallel:        {parallel} ({workers} workers)")
             return
@@ -1694,15 +1700,28 @@ if typer:
                 
                 for zarr_path in zarr_paths:
                     enrich_env(zarr_path, geoparquet_dir)
-            
+
+            # Last, so that Sv uses the calibration and environment written above
+            if compute_sv:
+                from oceanstream.echodata.compute import compute_sv as compute_sv_store
+
+                if verbose:
+                    typer.echo(f"[echodata] Computing Sv for {len(zarr_paths)} files")
+                for zarr_path in zarr_paths:
+                    sv_path = sv_dir / f"{Path(zarr_path).stem}_Sv.zarr"
+                    if verbose:
+                        typer.echo(f"  {Path(zarr_path).name} -> {sv_path.name}")
+                    compute_sv_store(zarr_path, output_path=sv_path)
+
             typer.echo(f"\n[echodata] ✓ Conversion complete: {len(zarr_paths)} files")
             typer.echo(f"  Output: {output_dir}")
-            
+            if compute_sv:
+                typer.echo(f"  Sv:     {sv_dir}")
+
         except ImportError as e:
             typer.echo(f"[echodata] ERROR: {e}")
             typer.echo("\nInstall echodata dependencies:")
             typer.echo('  pip install "oceanstream[echodata]"')
-            typer.echo("  pip install git+https://github.com/OceanStreamIO/echopype.git@oceanstream-integration")
             raise typer.Exit(code=1)
         except Exception as e:
             typer.echo(f"[echodata] ERROR: {e}")
