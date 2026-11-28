@@ -164,6 +164,37 @@ class TestComputeSv:
         assert "cal_params" not in call_kwargs
         assert "env_params" not in call_kwargs
 
+    def test_compute_sv_leaves_per_ping_sound_speed_to_echopype(self, tmp_path: Path):
+        """The Environment group's per-ping sound_speed is not replaced by its mean."""
+        import numpy as np
+
+        env = xr.Dataset(
+            {"sound_speed": (("time1",), np.array([1480.0, 1500.0, 1520.0]))},
+            coords={"time1": np.arange(3)},
+        )
+        mock_ed = MagicMock()
+        mock_ed.sonar_model = "EK60"
+        mock_ed.group_paths = ("Environment", "Sonar/Beam_group1")
+        mock_ed.__getitem__.side_effect = lambda key: env
+        mock_ed.environment = env
+        mock_ep = MagicMock()
+        mock_ep.open_converted.return_value = mock_ed
+        mock_ep.calibrate.compute_Sv.return_value = xr.Dataset({"Sv": (["x"], [1.0])})
+
+        with patch.dict("sys.modules", {"echopype": mock_ep}):
+            import importlib
+            import oceanstream.echodata.compute.sv as sv_mod
+            importlib.reload(sv_mod)
+
+            sv_mod.compute_sv(tmp_path / "in.zarr", add_depth=False, add_location=False)
+            assert "env_params" not in mock_ep.calibrate.compute_Sv.call_args.kwargs
+
+            sv_mod.compute_sv(
+                tmp_path / "in.zarr", env_params={"sound_speed": 1490.0},
+                add_depth=False, add_location=False,
+            )
+            assert mock_ep.calibrate.compute_Sv.call_args.kwargs["env_params"] == {"sound_speed": 1490.0}
+
 
 class TestComputeMVBS:
     """Tests for MVBS computation."""

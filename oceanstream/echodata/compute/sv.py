@@ -308,17 +308,13 @@ def compute_sv(
     # Prepare env_params for compute_Sv
     compute_kwargs = {}
     
-    # Check if Environment group has measured values (using 0.8.x/0.9.x attribute style)
-    env = echodata.environment
-    if env is not None and "sound_speed" in env:
-        logger.info("Using measured sound_speed from Environment group")
-        # For stock echopype, we pass as env_params
-        if env_params is None:
-            env_params = {}
-        if "sound_speed" not in env_params:
-            # Use mean sound speed if echopype doesn't support time-varying
-            env_params["sound_speed"] = float(env["sound_speed"].mean().values)
-    
+    # The echopype fork reads the per-ping sound_speed that enrich_environment
+    # writes to the Environment group and interpolates it onto ping_time, unless
+    # env_params gives one.
+    env = echodata["Environment"] if "Environment" in echodata.group_paths else None
+    if env is not None and "sound_speed" in env and not (env_params or {}).get("sound_speed"):
+        logger.info("Using measured sound_speed from the Environment group, per ping")
+
     if env_params:
         compute_kwargs["env_params"] = env_params
     
