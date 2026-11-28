@@ -1587,7 +1587,10 @@ if typer:
         enrich_environment: bool = typer.Option(
             False,
             "--enrich-environment",
-            help="Enrich with environmental data from geoparquet (or Copernicus fallback).",
+            help=(
+                "Enrich with environmental data from the GeoParquet in --geoparquet-dir "
+                "(or Copernicus fallback). Needs --geoparquet-dir."
+            ),
         ),
         geoparquet_dir: Optional[Path] = typer.Option(
             None,
@@ -1621,6 +1624,13 @@ if typer:
         from oceanstream.echodata.calibrate import apply_calibration
         from oceanstream.echodata.convert import convert_raw_file, convert_raw_files
         
+        if enrich_environment and geoparquet_dir is None:
+            raise typer.BadParameter(
+                "needs --geoparquet-dir, the GeoParquet folder of the campaign whose CTD "
+                "values to use, such as out/geoparquet/<campaign>.",
+                param_hint="--enrich-environment",
+            )
+
         input_source = Path(input_source)
         output_dir = Path(output_dir)
         
@@ -1692,7 +1702,7 @@ if typer:
                     save_converted(ed, zarr_path)
             
             # Enrich environment
-            if enrich_environment and geoparquet_dir:
+            if enrich_environment:
                 if verbose:
                     typer.echo(f"[echodata] Enriching with environmental data from {geoparquet_dir}")
                 

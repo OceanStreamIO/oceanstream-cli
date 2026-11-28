@@ -63,6 +63,29 @@ def test_cli_echodata_convert_no_files(tmp_path: Path):
     assert "no .raw files" in result.output.lower()
 
 
+def test_cli_echodata_enrich_environment_needs_geoparquet_dir(tmp_path: Path):
+    """--enrich-environment without --geoparquet-dir stops before converting."""
+    raw = tmp_path / "in" / "D20240101-T000000.raw"
+    raw.parent.mkdir()
+    raw.write_bytes(b"")
+
+    from typer.testing import CliRunner
+    from oceanstream import cli as cli_module  # type: ignore
+
+    result = CliRunner().invoke(
+        cli_module.app,
+        [
+            "process", "echodata", "convert",
+            "--input-source", str(raw.parent),
+            "--output-dir", str(tmp_path / "out"),
+            "--enrich-environment",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "--geoparquet-dir" in result.output
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.integration
 def test_cli_echodata_help():
     """Test echodata help output."""
