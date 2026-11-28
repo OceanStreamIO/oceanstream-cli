@@ -84,7 +84,7 @@ class Ad2cpAvgPing:
     heading: float
     pitch: float
     roll: float
-    velocity: np.ndarray  # int16, shape (n_cells, n_beams), mm/s
+    velocity: np.ndarray  # float, shape (n_cells, n_beams), m/s
     amplitude: np.ndarray  # uint8, shape (n_cells, n_beams), counts
     correlation: np.ndarray  # uint8, shape (n_cells, n_beams), %
     coord_sys: str = "beam"  # "ENU", "XYZ" or "beam"
@@ -100,6 +100,47 @@ def _checksum(data: bytes) -> int:
         cs += data[-1] << 8
         cs &= 0xFFFF
     return cs
+
+
+def _iter_packets(f):
+    """Yield ``(id, data)`` for each packet of an open ``.ad2cp`` file.
+
+    The header is ``hdr_size`` bytes, 10 or 12; with 12, the data size is a
+    32-bit field. Reading stops at the first byte that is not a sync byte.
+    """
+    file_size = f.seek(0, 2)
+    f.seek(0)
+    while f.tell() < file_size - 10:
+        pos = f.tell()
+        hdr = f.read(10)
+        if len(hdr) < 10 or hdr[0] != _SYNC_BYTE:
+            logger.warning("AD2CP: no sync byte at offset %d, reading stopped", pos)
+            return
+        hdr_size = hdr[1]
+        f.seek(pos)
+        hdr = f.read(hdr_size)
+        if len(hdr) < hdr_size:
+            return
+        if hdr_size >= 12:
+            data_size = struct.unpack_from("<I", hdr, 4)[0]
+        else:
+            data_size = struct.unpack_from("<H", hdr, 4)[0]
+        data = f.read(data_size)
+        if len(data) < data_size:
+            return
+        yield hdr[2], data
+
+
+def _record_time(data: bytes) -> np.datetime64:
+    """The record's timestamp (bytes 8-15), or NaT when the date is not valid."""
+    from datetime import datetime, timedelta
+
+    try:
+        base = datetime(data[8] + 1900, data[9] + 1, data[10], data[11], data[12], data[13])
+    except ValueError:
+        return np.datetime64("NaT", "us")
+    microseconds = struct.unpack_from("<H", data, 14)[0] * 100
+    return np.datetime64(base + timedelta(microseconds=microseconds), "us")
 
 
 def _parse_config(text: str) -> Ad2cpConfig:
@@ -162,17 +203,7 @@ def _parse_echo_data_record(data: bytes) -> Ad2cpEchoPing:
     """Parse a single echosounder data record payload."""
     offset_of_data = data[1]
 
-    year = data[8] + 1900
-    month = data[9] + 1
-    day = data[10]
-    hour = data[11]
-    minute = data[12]
-    sec = data[13]
-    microsec100 = struct.unpack_from("<H", data, 14)[0]
-    us = microsec100 * 100
-    time = np.datetime64(
-        f"{year}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{sec:02d}.{us:06d}"
-    )
+    time = _record_time(data)
 
     sound_speed = struct.unpack_from("<H", data, 16)[0] * 0.1
     temperature = struct.unpack_from("<h", data, 18)[0] * 0.01
@@ -208,17 +239,7 @@ def _parse_bt_data_record(
     """
     offset_of_data = data[1]
 
-    year = data[8] + 1900
-    month = data[9] + 1
-    day = data[10]
-    hour = data[11]
-    minute = data[12]
-    sec = data[13]
-    microsec100 = struct.unpack_from("<H", data, 14)[0]
-    us = microsec100 * 100
-    time = np.datetime64(
-        f"{year}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{sec:02d}.{us:06d}"
-    )
+    time = _record_time(data)
 
     pressure = struct.unpack_from("<I", data, 20)[0] * 0.001
 
@@ -236,27 +257,26 @@ def _parse_bt_data_record(
         beam_tilt_deg=beam_tilt_deg,
     )
 
-def _parse_avg_data_record(data: bytes, n_cells: int, n_beams: int) -> Ad2cpAvgPing:
-    """Parse a single average-mode velocity data record payload.
+def _parse_avg_data_record(data: bytes) -> Ad2cpAvgPing:
+    """Parse one Burst/Average data record (data formats 2 and 3).
 
-    Layout after the common header (``offset_of_data`` bytes):
-    - velocity: ``n_cells × n_beams`` int16 (mm/s)
-    - amplitude: ``n_cells × n_beams`` uint8 (counts × 0.5 dB)
-    - correlation: ``n_cells × n_beams`` uint8 (%)
+    The beams/coordinate-system/cells word and the velocity scaling sit at
+    offsets 30 and 58 in format 3 and at 34 and 62 in format 2. Velocity,
+    amplitude and correlation follow ``offset_of_data``, each present when its
+    configuration bit (5, 6, 7) is set and stored beam by beam: all cells of
+    beam 1, then of beam 2, as in Nortek's integrator guide, dolfyn and
+    echopype. The arrays returned are ``(n_cells, n_beams)``.
     """
+    version = data[0]
     offset_of_data = data[1]
+    if version == 3:
+        config_word = struct.unpack_from("<H", data, 2)[0]
+        layout_offset, scaling_offset = 30, 58
+    else:
+        config_word = struct.unpack_from("<H", data, 6)[0]
+        layout_offset, scaling_offset = 34, 62
 
-    year = data[8] + 1900
-    month = data[9] + 1
-    day = data[10]
-    hour = data[11]
-    minute = data[12]
-    sec = data[13]
-    microsec100 = struct.unpack_from("<H", data, 14)[0]
-    us = microsec100 * 100
-    time = np.datetime64(
-        f"{year}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{sec:02d}.{us:06d}"
-    )
+    time = _record_time(data)
 
     sound_speed = struct.unpack_from("<H", data, 16)[0] * 0.1
     temperature = struct.unpack_from("<h", data, 18)[0] * 0.01
@@ -265,21 +285,26 @@ def _parse_avg_data_record(data: bytes, n_cells: int, n_beams: int) -> Ad2cpAvgP
     pitch = struct.unpack_from("<h", data, 26)[0] * 0.01
     roll = struct.unpack_from("<h", data, 28)[0] * 0.01
 
-    # Bits 10–11 of the beams/coordinate-system/cells word
-    coord_code = (struct.unpack_from("<H", data, 54)[0] >> 10) & 0x3
-    coord_sys = {0: "ENU", 1: "XYZ", 2: "beam"}.get(coord_code, "unknown")
+    layout = struct.unpack_from("<H", data, layout_offset)[0]
+    n_cells = layout & 0x3FF
+    coord_sys = {0: "ENU", 1: "XYZ", 2: "beam"}.get((layout >> 10) & 0x3, "unknown")
+    n_beams = (layout >> 12) & 0xF
+    velocity_scaling = struct.unpack_from("<b", data, scaling_offset)[0]
 
-    payload = data[offset_of_data:]
-    vel_bytes = n_cells * n_beams * 2
-    amp_bytes = n_cells * n_beams
+    n = n_cells * n_beams
+    offset = offset_of_data
 
-    velocity = np.frombuffer(payload[:vel_bytes], dtype="<i2").reshape(n_cells, n_beams).copy()
-    amplitude = np.frombuffer(
-        payload[vel_bytes : vel_bytes + amp_bytes], dtype=np.uint8
-    ).reshape(n_cells, n_beams).copy()
-    correlation = np.frombuffer(
-        payload[vel_bytes + amp_bytes : vel_bytes + 2 * amp_bytes], dtype=np.uint8
-    ).reshape(n_cells, n_beams).copy()
+    def block(dtype, size, included):
+        nonlocal offset
+        if not included:
+            return np.full((n_cells, n_beams), np.nan)
+        values = np.frombuffer(data, dtype=dtype, count=n, offset=offset)
+        offset += n * size
+        return values.reshape(n_beams, n_cells).T.copy()
+
+    velocity = block("<i2", 2, config_word >> 5 & 1)
+    amplitude = block(np.uint8, 1, config_word >> 6 & 1)
+    correlation = block(np.uint8, 1, config_word >> 7 & 1)
 
     return Ad2cpAvgPing(
         time=time,
@@ -289,7 +314,7 @@ def _parse_avg_data_record(data: bytes, n_cells: int, n_beams: int) -> Ad2cpAvgP
         heading=heading,
         pitch=pitch,
         roll=roll,
-        velocity=velocity,
+        velocity=velocity * 10.0 ** velocity_scaling,
         amplitude=amplitude,
         correlation=correlation,
         coord_sys=coord_sys,
@@ -334,31 +359,7 @@ def read_ad2cp_velocity(path: Path | str) -> "xr.Dataset":
     blanking = 0.0
 
     with open(path, "rb") as f:
-        file_size = f.seek(0, 2)
-        f.seek(0)
-
-        while f.tell() < file_size - 10:
-            pos = f.tell()
-            hdr = f.read(10)
-            if len(hdr) < 10 or hdr[0] != _SYNC_BYTE:
-                break
-
-            hdr_size = hdr[1]
-            id_byte = hdr[2]
-
-            if id_byte in (0x23, 0x24):
-                f.seek(pos)
-                hdr = f.read(12)
-                if len(hdr) < 12:
-                    break
-                data_size = struct.unpack_from("<I", hdr, 4)[0]
-            else:
-                data_size = struct.unpack_from("<H", hdr, 4)[0]
-
-            data = f.read(data_size)
-            if len(data) < data_size:
-                break
-
+        for id_byte, data in _iter_packets(f):
             if id_byte == _ID_STRING:
                 text = data.decode("ascii", errors="replace")
                 config = _parse_config(text)
@@ -381,8 +382,8 @@ def read_ad2cp_velocity(path: Path | str) -> "xr.Dataset":
                             elif k == "BD":
                                 blanking = float(v)
 
-            elif id_byte == _ID_AVERAGE and n_cells > 0:
-                avg_pings.append(_parse_avg_data_record(data, n_cells, n_beams))
+            elif id_byte == _ID_AVERAGE:
+                avg_pings.append(_parse_avg_data_record(data))
 
             elif id_byte == _ID_BOTTOM_TRACK:
                 bt_records.append(_parse_bt_data_record(data))
@@ -397,6 +398,15 @@ def read_ad2cp_velocity(path: Path | str) -> "xr.Dataset":
         )
 
     n_pings = len(avg_pings)
+
+    # Cells and beams as the records give them; GETAVG's NC and NB describe the
+    # same plan, but the records are what was written.
+    shapes = {p.velocity.shape for p in avg_pings}
+    if len(shapes) > 1:
+        raise ValueError(
+            f"Average records of {path.name} differ in cells x beams: {sorted(shapes)}"
+        )
+    n_cells, n_beams = shapes.pop()
 
     # Build depth coordinate
     depth = blanking + np.arange(n_cells) * cell_size
@@ -415,7 +425,7 @@ def read_ad2cp_velocity(path: Path | str) -> "xr.Dataset":
 
     ds = xr.Dataset(
         {
-            "velocity": (["time", "cell", "beam"], velocity.astype(np.float32) / 1000.0,
+            "velocity": (["time", "cell", "beam"], velocity.astype(np.float32),
                          {"units": "m/s", "long_name": "Current velocity"}),
             "amplitude": (["time", "cell", "beam"], amp,
                           {"units": "counts", "long_name": "Echo amplitude (×0.5 dB)"}),
@@ -489,33 +499,7 @@ def read_ad2cp(path: Path | str) -> xr.Dataset:
     bt_records: list[Ad2cpBottomTrack] = []
 
     with open(path, "rb") as f:
-        file_size = f.seek(0, 2)
-        f.seek(0)
-
-        while f.tell() < file_size - 10:
-            pos = f.tell()
-            hdr = f.read(10)
-            if len(hdr) < 10 or hdr[0] != _SYNC_BYTE:
-                break
-
-            hdr_size = hdr[1]
-            id_byte = hdr[2]
-
-            # For extended IDs (0x23, 0x24) data_size is 4 bytes
-            if id_byte in (0x23, 0x24):
-                # Re-read header with 12-byte size
-                f.seek(pos)
-                hdr = f.read(12)
-                if len(hdr) < 12:
-                    break
-                data_size = struct.unpack_from("<I", hdr, 4)[0]
-            else:
-                data_size = struct.unpack_from("<H", hdr, 4)[0]
-
-            data = f.read(data_size)
-            if len(data) < data_size:
-                break
-
+        for id_byte, data in _iter_packets(f):
             if id_byte == _ID_STRING:
                 text = data.decode("ascii", errors="replace")
                 config = _parse_config(text)
