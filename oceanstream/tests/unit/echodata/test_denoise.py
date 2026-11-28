@@ -100,6 +100,48 @@ class TestBackgroundNoiseMask:
         # Higher threshold should flag more or equal samples
         assert float(mask_high.sum()) >= float(mask_low.sum())
 
+    def test_samples_at_or_below_noise_are_removed(self):
+        """Noise-only samples, mostly below the estimate, leave the denoised Sv."""
+        import pandas as pd
+        import xarray as xr
+
+        from oceanstream.echodata.denoise.background_noise import background_noise_mask
+        from oceanstream.echodata.denoise.denoise import apply_denoising
+
+        rng = np.random.default_rng(0)
+        n_ping, n_range = 100, 400
+        r = (np.arange(n_range) + 1) * 0.5
+        tvg = 20 * np.log10(r) + 2 * 0.001 * r  # the filter's default absorption
+        noise = 10 ** (-150 / 10) * rng.exponential(1.0, (n_ping, n_range)) * 10 ** (tvg / 10)
+        layer = np.zeros((n_ping, n_range))
+        layer[:, 100:130] = 10 ** (-60 / 10)
+        sv = 10 * np.log10(layer + noise)
+        ds = xr.Dataset(
+            {
+                "Sv": (("channel", "ping_time", "range_sample"), sv[None]),
+                "echo_range": (
+                    ("channel", "ping_time", "range_sample"),
+                    np.broadcast_to(r, (1, n_ping, n_range)).copy(),
+                ),
+                "frequency_nominal": (("channel",), [38000.0]),
+            },
+            coords={
+                "channel": ["38"],
+                "ping_time": pd.date_range("2024-01-01", periods=n_ping, freq="s"),
+                "range_sample": np.arange(n_range),
+            },
+        )
+
+        mask_low_snr, mask_non_positive = background_noise_mask(ds.isel(channel=0), {})
+        assert bool(mask_non_positive.any())
+        assert bool((mask_low_snr | ~mask_non_positive).all())
+
+        kept = np.isfinite(apply_denoising(ds, methods=["background"])["Sv"].values[0])
+        noise_only = layer == 0
+        # Exponential noise more than 3 dB above its level: about e**-3 of it
+        assert kept[noise_only].mean() < 0.1
+        assert kept[~noise_only].all()
+
 
 class TestTransientNoiseMask:
     """Tests for transient noise mask function."""

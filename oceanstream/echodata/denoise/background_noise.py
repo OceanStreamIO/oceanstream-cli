@@ -236,10 +236,12 @@ def background_noise_mask(
     bgn_lin_tot = 10.0 ** (Sv_noise_db / 10.0)
     lin_diff = Sv_lin_tot - bgn_lin_tot
 
+    # Samples at or below the noise estimate have no signal left and no SNR;
+    # they are noise, so they belong in the mask apply_denoising uses.
     mask_non_positive = lin_diff <= 0
     Sv_clean_db = xr.where(mask_non_positive, np.nan, 10.0 * np.log10(lin_diff))
     snr_db = Sv_clean_db - Sv_noise_db
-    mask_low_snr = snr_db < snr_threshold
+    mask_low_snr = (snr_db < snr_threshold) | mask_non_positive
 
     pct = float(mask_low_snr.mean()) * 100 if mask_low_snr.size > 0 else 0.0
     logger.info(f"Background noise mask: {pct:.1f}% flagged")
