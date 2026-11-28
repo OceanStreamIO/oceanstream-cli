@@ -112,7 +112,33 @@ def child_links(fs: Any, root: str) -> list[dict[str, Any]]:
     return links
 
 
-def publish(  # noqa: PLR0913
+def water_lineage(fs: Any, root: str, day: str) -> str:
+    """Where the day's sound speed and absorption came from, for ``processing:lineage``.
+
+    The pipeline writes it as the Sv store's ``environment`` attribute when the water comes
+    from CTD casts or the globe. A day whose Sv stores have none gives ''.
+    """
+    notes: dict[str, str] = {}
+    for path in sorted(fs.glob(f"{root}/{day}/{day}--*.zarr")):
+        category = path.rsplit("/", 1)[-1][len(day) + 2:-len(".zarr")]
+        if "--" in category:  # the Sv's products: mvbs, nasc, denoised, ...
+            continue
+        for meta in ("zarr.json", ".zattrs"):
+            if fs.exists(f"{path}/{meta}"):
+                with fs.open(f"{path}/{meta}") as f:
+                    doc = json.load(f)
+                attrs = doc.get("attributes", {}) if meta == "zarr.json" else doc
+                if attrs.get("environment"):
+                    notes[category] = str(attrs["environment"])
+                break
+    if not notes:
+        return ""
+    if len(set(notes.values())) == 1:
+        return f"Water properties: {next(iter(notes.values()))}"
+    return "Water properties: " + " | ".join(f"{cat}: {note}" for cat, note in notes.items())
+
+
+def publish(  # noqa: PLR0912, PLR0913
     root_url: str,
     cruise_id: str,
     days: list[str] | None = None,
@@ -158,6 +184,9 @@ def publish(  # noqa: PLR0913
             props["oceanstream:run_id"] = run_id
         if day in metrics:
             props["oceanstream:metrics"] = metrics[day]
+        lineage = water_lineage(fs, root, day)
+        if lineage:
+            props["processing:lineage"] = lineage
         item = build_day_item(
             f"{scheme}{root}/{day}", cruise_id, storage_options=so, properties=props,
             default_colormap=colormap,

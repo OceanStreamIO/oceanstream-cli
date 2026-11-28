@@ -307,7 +307,9 @@ def build_day_item(
     item: dict[str, Any] = {
         "type": "Feature",
         "stac_version": STAC_VERSION,
-        "stac_extensions": [PROCESSING_EXT] if "processing:software" in props else [],
+        "stac_extensions": (
+            [PROCESSING_EXT] if any(k.startswith("processing:") for k in props) else []
+        ),
         "id": f"{cruise_id}_{day}",
         "collection": collection_id or cruise_id,
         "geometry": geometry,

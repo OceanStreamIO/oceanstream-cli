@@ -1272,16 +1272,24 @@ def _load_ctd(cfg: PipelineConfig, ed, ed_zarr_path: str = "",
                               max_depth_m=cfg.raw.depth_offset + 1.05 * longest + 10)
     logger.info("  CTD: %d casts from %s, %s to %s", profiles.time.size, path,
                 profiles.time.min(), profiles.time.max())
+    pings = beam["ping_time"].values
     if not note:
         from oceanstream.echodata.environment.globe import casts_file_note
 
-        pings = beam["ping_time"].values
         hour = np.timedelta64(1, "h")
         note = casts_file_note(path, pings.min() - hour, pings.max() + hour)
     if not note:
-        note = (f"Sound speed and absorption from {profiles.time.size} CTD casts in "
-                f"{os.path.basename(path)}; Mackenzie (1981) sound speed and "
-                "Francois-Garrison (1982) absorption, pH 8.0")
+        from oceanstream.echodata.environment.ctd_casts import casts_file_origin
+
+        # Name where the casts come from, and how many lie among these pings: a cruise's
+        # file holds all its casts, and each ping takes the two either side of it.
+        origin = casts_file_origin(path)
+        within = int(((profiles.time >= pings.min()) & (profiles.time <= pings.max())).sum())
+        note = (f"Sound speed and absorption from the CTD casts in {os.path.basename(path)}"
+                + (f" ({origin})" if origin else "")
+                + f", {within} of its {profiles.time.size} casts between the first and last "
+                "ping, each ping taking the casts either side of it, interpolated in time; "
+                "Mackenzie (1981) sound speed and Francois-Garrison (1982) absorption, pH 8.0")
     return profiles, note
 
 

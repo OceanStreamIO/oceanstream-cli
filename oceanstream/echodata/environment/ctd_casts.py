@@ -158,6 +158,15 @@ def load_cchdo_ctd(
     return cast_profiles(casts, frequencies, max_depth_m, dz=dz, ph=ph, source=str(path))
 
 
+def casts_file_origin(path: str | Path) -> str:
+    """Where a casts file's casts come from: its ``title`` and ``source``, or '' without them."""
+    import xarray as xr  # noqa: PLC0415 - kept out of the module import
+
+    with NETCDF_LOCK, xr.open_dataset(path) as opened:
+        parts = [str(opened.attrs.get(key, "")).strip() for key in ("title", "source")]
+    return ", ".join(part for part in parts if part)
+
+
 def _bracket(cast_times: np.ndarray, times: np.ndarray):
     """Indices of the casts before and after each time, and the weight of the later one.
 

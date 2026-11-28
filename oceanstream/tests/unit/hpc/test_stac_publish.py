@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from oceanstream.stac.publish import kept_metadata, publish
+import fsspec
+
+from oceanstream.stac.publish import kept_metadata, publish, water_lineage
 from oceanstream.stac.tracks import track_features
 
 
@@ -58,6 +60,33 @@ def test_a_child_collection_is_linked_on_every_rebuild(tmp_path: Path) -> None:
         assert children == [{"rel": "child", "href": "./ancillary/collection.json",
                              "type": "application/json", "title": "X ancillary sensor data"}]
         assert coll["summaries"]["oceanstream:days"] == ["2022-06-21", "2022-06-22"]
+
+def _store(root: Path, name: str, attrs: dict, v2: bool = False) -> None:
+    store = root / name
+    store.mkdir(parents=True)
+    if v2:
+        (store / ".zattrs").write_text(json.dumps(attrs))
+    else:
+        (store / "zarr.json").write_text(json.dumps({"zarr_format": 3, "attributes": attrs}))
+
+
+def test_water_lineage_comes_from_the_sv_stores_note(tmp_path: Path) -> None:
+    fs = fsspec.filesystem("file")
+    day, root = "2024-04-10", str(tmp_path)
+    assert water_lineage(fs, root, day) == ""  # no stores
+    _store(tmp_path / day, f"{day}--short_pulse.zarr", {"environment": "From 8 CTD casts"})
+    _store(tmp_path / day, f"{day}--short_pulse--mvbs.zarr", {"environment": "not the Sv's"})
+    assert water_lineage(fs, root, day) == "Water properties: From 8 CTD casts"
+    _store(tmp_path / day, f"{day}--long_pulse.zarr", {"environment": "From 8 CTD casts"}, v2=True)
+    assert water_lineage(fs, root, day) == "Water properties: From 8 CTD casts"  # one note
+    other = "2024-04-11"
+    _store(tmp_path / other, f"{other}--long_pulse.zarr", {"environment": "Globe"})
+    _store(tmp_path / other, f"{other}--short_pulse.zarr", {"environment": "Casts"})
+    assert water_lineage(fs, root, other) == (
+        "Water properties: long_pulse: Globe | short_pulse: Casts")
+    _store(tmp_path / "2024-04-12", "2024-04-12--short_pulse.zarr", {})  # the raw files' water
+    assert water_lineage(fs, root, "2024-04-12") == ""
+
 
 def test_kept_metadata_drops_generated_fields() -> None:
     old = {"type": "Collection", "id": "X", "extent": {}, "summaries": {}, "assets": {},

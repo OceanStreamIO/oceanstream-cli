@@ -308,6 +308,25 @@ class TestPipeline:
         pfr._globe_casts(cfg, ed, str(tmp_path / "x.zarr"), None)
         assert len(json.loads(fake.requests[-1].data)["points"]) == 1
 
+    def test_a_ctd_file_is_named_with_its_origin_and_the_casts_among_the_pings(self, pfr, tmp_path):
+        path = tmp_path / "HB2402_ctd.nc"
+        path.write_bytes(casts_file(day_points(), title="HB2402 CTD casts from NEFSC's database"))
+        cfg = pfr.PipelineConfig()
+        cfg.raw.ctd_file = str(path)
+        pings = pd.date_range("2023-10-09T10:00", "2023-10-09T12:15", freq="10s")
+        beam = xr.Dataset(
+            {
+                "frequency_nominal": (("channel",), [38000.0]),
+                "sample_interval": (("channel", "ping_time"), np.full((1, pings.size), 1e-4)),
+            },
+            coords={"ping_time": pings, "range_sample": np.arange(1000), "channel": ["a"]},
+        )
+        _, note = pfr._load_ctd(cfg, {"Sonar/Beam_group1": beam})
+        assert note.startswith(
+            "Sound speed and absorption from the CTD casts in HB2402_ctd.nc (HB2402 CTD casts "
+            "from NEFSC's database, CMEMS GLOBAL_MULTIYEAR_PHY_001_030 (202311))")
+        assert ", 2 of its 24 casts between the first and last ping" in note  # 10:30, 11:30
+
     def test_a_globe_file_given_as_ctd_file_is_named_as_the_globe(self, pfr, tmp_path):
         path = tmp_path / "casts.nc"
         path.write_bytes(casts_file(day_points(), [1] * 24, title=GLOBE_TITLE))
