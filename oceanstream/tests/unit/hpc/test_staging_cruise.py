@@ -153,7 +153,7 @@ class ClusterSim(FakeCluster):
         self.fail = fail or set()
         self.jobs: list[str] = []
 
-    def answer(self, host: str, cmd: str) -> tuple[int, str]:
+    def answer(self, host: str, cmd: str) -> tuple[int, str]:  # noqa: PLR0911 - one per command
         if cmd.startswith("test -d "):
             return (0, "") if cmd.rsplit("/", 1)[-1] in self.products else (1, "")
         if cmd.startswith("sbatch --parsable"):
@@ -162,6 +162,8 @@ class ClusterSim(FakeCluster):
             return 0, f"{100 + len(self.jobs)}\n"
         if cmd.startswith("squeue"):
             return 0, ""
+        if cmd.startswith("sacct -j") and "--format=State" in cmd:
+            return 0, "COMPLETED\n"
         if cmd.startswith("sacct -j") and "--units=G" in cmd:
             return 0, "\n".join(f"1.{i}|day-{d}|COMPLETED|0:0|00:30:00|01:00:00|8|20G|21G|n1"
                                 for i, d in enumerate(self.todo))

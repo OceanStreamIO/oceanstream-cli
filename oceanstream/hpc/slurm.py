@@ -257,6 +257,20 @@ def test_only(cluster: Cluster, job: RenderedJob) -> str:
                      if re.search(r"sbatch|error|to start", line))
 
 
+FINAL_STATES = ("BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
+                "OUT_OF_MEMORY", "PREEMPTED", "TIMEOUT")
+
+
+def final_state(cluster: Cluster, jobid: str) -> str:
+    """The job's final ``sacct`` state (e.g. ``COMPLETED``), or '' while it has none."""
+    r = cluster.login(f"sacct -j {shlex.quote(jobid)} -X -n -P --format=State 2>/dev/null")
+    if r.returncode != 0:
+        return ""
+    # "COMPLETED", or "CANCELLED by 123"; any pipe-separated row holding a final state.
+    words = re.split(r"[|\s]+", (r.stdout or "").strip())
+    return next((w for w in words if w in FINAL_STATES), "")
+
+
 def wait(cluster: Cluster, jobid: str, poll_s: int | None = None,
          timeout_s: int | None = None, sleep: Any = time.sleep,
          on_poll: Any = None) -> str:
@@ -271,13 +285,26 @@ def wait(cluster: Cluster, jobid: str, poll_s: int | None = None,
         r = cluster.login(f"squeue -j {shlex.quote(jobid)} -h -o '%T|%R' 2>/dev/null "
                           "| sort -u | head -1 || true")
         state = (r.stdout or "").strip()
-        if not state:
-            break
-        if state != last:
-            info(state)
-            last = state
-        if on_poll is not None:
-            on_poll()
+        if r.returncode != 0:
+            # The command ends in `|| true`, so this is ssh failing to reach the login node
+            # (maintenance, network): the job's fate is unknown, not over. On 2026-11-30 a
+            # driver that took this as "gone" freed the raw files of jobs still queued.
+            if last != "unreachable":
+                warn(f"Cannot reach the login node to follow job {jobid}; still waiting.")
+                last = "unreachable"
+        elif not state:
+            if final_state(cluster, jobid):
+                break
+            # Out of squeue without a final state in sacct: the controller is not answering.
+            if last != "unknown":
+                warn(f"Job {jobid} is in neither squeue nor sacct's final states; still waiting.")
+                last = "unknown"
+        else:
+            if state != last:
+                info(state)
+                last = state
+            if on_poll is not None:
+                on_poll()
         sleep(poll)
         waited += poll
     else:

@@ -153,6 +153,8 @@ def test_wait_polls_until_the_job_leaves_the_queue(fake: Any) -> None:
     def handler(host: str, cmd: str) -> tuple[int, str]:
         if cmd.startswith("squeue"):
             return 0, next(states)
+        if "--format=State" in cmd:
+            return 0, "COMPLETED\n"
         return 0, "1|COMPLETED|0:0|00:01:00\n"
 
     fake.handler = handler
@@ -160,6 +162,24 @@ def test_wait_polls_until_the_job_leaves_the_queue(fake: Any) -> None:
     assert "COMPLETED" in slurm.wait(fake, "1", poll_s=1, sleep=lambda s: None,
                                      on_poll=lambda: polls.append(1))
     assert len(polls) == 3  # once per poll while the job is queued or running
+
+
+def test_wait_keeps_waiting_when_the_cluster_cannot_say(fake: Any) -> None:
+    # ssh fails (maintenance), then squeue is empty while sacct still says PENDING (the
+    # controller is not answering), and only then does the job reach a final state.
+    squeue = iter([(255, ""), (255, ""), (0, ""), (0, "RUNNING|n1"), (0, "")])
+    sacct = iter(["PENDING\n", "CANCELLED by 42\n"])
+
+    def handler(host: str, cmd: str) -> tuple[int, str]:
+        if cmd.startswith("squeue"):
+            return next(squeue)
+        if "--format=State" in cmd:
+            return 0, next(sacct)
+        return 0, "1|CANCELLED|0:0|00:01:00\n"
+
+    fake.handler = handler
+    assert "CANCELLED" in slurm.wait(fake, "1", poll_s=1, sleep=lambda s: None)
+    assert next(squeue, None) is None and next(sacct, None) is None  # every answer used
 
 
 # -- per-day runner ---------------------------------------------------------------------------
