@@ -66,8 +66,10 @@ def load_all_sensors(definitions_dir: Optional[Path] = None) -> None:
     
     catalogue = get_sensor_catalogue()
     
-    # Find all sensor.json files in subdirectories
-    for sensor_dir in definitions_dir.iterdir():
+    # Find all sensor.json files in subdirectories. Sorted, so that the catalogue, and
+    # the sensor lists of reports and STAC collections, come in one order on every
+    # file system.
+    for sensor_dir in sorted(definitions_dir.iterdir()):
         if sensor_dir.is_dir():
             json_path = sensor_dir / 'sensor.json'
             if json_path.exists():

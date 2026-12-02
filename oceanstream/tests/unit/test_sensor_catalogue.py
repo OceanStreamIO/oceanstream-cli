@@ -323,3 +323,31 @@ class TestSensorType:
         assert SensorType.CTD.value == "ctd"
         assert SensorType.FLUOROMETER.value == "fluorometer"
         assert SensorType.METEOROLOGICAL.value == "meteorological"
+
+
+class TestCatalogueOrder:
+    """The order the definitions are loaded in."""
+
+    def test_definitions_load_in_folder_order(self):
+        """The catalogue lists the definitions sorted by folder, on every file system.
+
+        ``Path.iterdir`` gives a folder's entries in the file system's own order, which
+        put the sensors of a report or a STAC collection in a different order on
+        APFS and in Pyodide.
+        """
+        import json
+        from pathlib import Path
+
+        from oceanstream.sensors import loader
+
+        folders = sorted(
+            folder
+            for folder in (Path(loader.__file__).parent / "definitions").iterdir()
+            if (folder / "sensor.json").exists()
+        )
+        expected = [json.loads((folder / "sensor.json").read_text())["id"] for folder in folders]
+
+        listed = [sensor.id for sensor in get_sensor_catalogue().list_all()]
+
+        assert len(expected) > 10
+        assert [sensor_id for sensor_id in listed if sensor_id in expected] == expected
