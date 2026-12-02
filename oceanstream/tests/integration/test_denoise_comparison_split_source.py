@@ -99,10 +99,27 @@ def _sv_fixture(n_pings: int, freqs: list[float], seed: int) -> xr.Dataset:
 
 
 @pytest.fixture
-def experiment_root(tmp_path):
+def experiment_root(tmp_path, monkeypatch):
     """Local storage root holding an immutable two-category Sv source."""
     with scripts_importable():
         import local_storage
+
+    import oceanstream.echodata.storage as storage
+
+    # patch_storage replaces these functions for the whole process. Registering each
+    # with monkeypatch first puts the originals back after the test, for the storage
+    # tests that run later in the session.
+    for name in (
+        "save_dataset_to_azure",
+        "open_sv_from_azure",
+        "get_azure_zarr_store",
+        "get_azure_filesystem",
+        "ensure_container_exists",
+        "generate_container_name",
+        "upload_file_to_blob",
+        "get_zarr_store_uri",
+    ):
+        monkeypatch.setattr(storage, name, getattr(storage, name))
 
     root = tmp_path / "experiment"
     local_storage.patch_storage(root)
