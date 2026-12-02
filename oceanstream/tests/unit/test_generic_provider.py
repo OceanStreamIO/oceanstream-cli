@@ -73,3 +73,23 @@ def test_generic_parquet_metadata():
     df = pd.DataFrame({"latitude": [1.0], "longitude": [2.0]})
     meta = p.parquet_metadata(df)
     assert meta["oceanstream:provider"]["name"] == "generic"
+
+
+def test_positions_under_alias_names_are_not_reported_missing(tmp_path, capsys):
+    """A file with ``lat`` and ``lon`` has positions; one without them is reported."""
+    from oceanstream.geotrack.processor import GeotrackProcessor
+
+    aliased = tmp_path / "aliases.csv"
+    aliased.write_text("datetime,lat,lon,temperature\n2026-01-01T00:00:00Z,60.1,5.1,8.0\n")
+    bare = tmp_path / "ctd.csv"
+    bare.write_text("time,temperature\n2026-01-01T00:00:00Z,8.0\n")
+
+    processor = GeotrackProcessor(GenericProvider())
+    frames: list[pd.DataFrame] = []
+
+    processor._process_single_file(aliased, frames)
+    assert "no spatial coordinates" not in capsys.readouterr().out
+    assert {"latitude", "longitude"} <= set(frames[0].columns)
+
+    processor._process_single_file(bare, frames)
+    assert "File ctd.csv has no spatial coordinates" in capsys.readouterr().out

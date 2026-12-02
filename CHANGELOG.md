@@ -4,6 +4,7 @@
 
 - `process geotrack report` and `generate_report` count the latitude and longitude partitions, and list `lat_bin` and `lon_bin` among the columns, with every PyArrow version. With PyArrow 25 or later, 1.0.0rc2 reported 0 partitions and left the two columns out.
 - The sensor catalogue loads its definitions in sorted order: the sensors of a processing report and the `instruments` of a STAC collection come in the same order on every file system.
+- `process geotrack convert` prints `has no spatial coordinates, will attempt interpolation` only for a file that has no positions once the provider has renamed its columns. 1.0.0rc2 printed it for a file with `lat` and `lon`, which the generic provider reads as positions.
 
 ## 1.0.0rc2 (2026-11-28)
 

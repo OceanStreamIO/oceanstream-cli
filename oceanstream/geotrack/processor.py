@@ -264,15 +264,12 @@ def _read_single_csv(
     elif 'ship_latitude' in df.columns and 'ship_longitude' in df.columns:
         has_coords = True
 
-    if not has_coords:
-        if not allow_non_spatial:
-            # Old behavior: skip files without spatial coordinates
-            return None, None
-        else:
-            # New behavior: keep file for later interpolation
-            print(
-                f"[geotrack] File {filename} has no spatial coordinates, will attempt interpolation"
-            )
+    if not has_coords and not allow_non_spatial:
+        # Old behavior: skip files without spatial coordinates
+        return None, None
+    # Otherwise the file is kept: its positions may be under the provider's own column
+    # names, which enrich_dataframe renames, or come from interpolation later. The
+    # caller reports a file that still has none after the enrichment.
 
     # Only validate coordinates if they're already in standard format
     # R2R files will be handled by the provider's enrich_dataframe
@@ -927,6 +924,11 @@ class GeotrackProcessor:
             if self.verbose:
                 print(f"[geotrack]   · Skipping {fname} after enrichment (no data)")
             return
+
+        if not {'latitude', 'longitude'} <= set(df_enriched.columns):
+            print(
+                f"[geotrack] File {fname} has no spatial coordinates, will attempt interpolation"
+            )
 
         # Override platform_id if user supplied one
         if self._platform_id:
