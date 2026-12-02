@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "oceanstream"
-version = "1.0.0rc2"
+version = "1.0.0rc3"
 description = "Process ship, USV and mooring data into GeoParquet, Zarr and STAC: tracks and sensors, echosounders, multibeam and ADCP."
 authors = ["Andrei Neacsu <andrei@oceanstream.io>"]
 license = "MIT"
