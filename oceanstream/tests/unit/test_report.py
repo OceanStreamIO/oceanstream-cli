@@ -423,7 +423,36 @@ class TestGenerateReport:
         
         assert isinstance(result, dict)
         assert result["summary"]["total_rows"] == 10
-    
+
+    def test_generate_report_counts_partition_folders(self, tmp_path: Path):
+        """The partition folders are counted, and listed as columns, with every PyArrow.
+
+        Up to PyArrow 24, ``pq.read_table(file)`` added them as columns; from 25 it
+        does not, and the report had 0 partitions.
+        """
+        from oceanstream.geotrack.report import generate_report
+
+        # A folder above the dataset with "=" in its name is no partition of it.
+        data_dir = tmp_path / "run=1" / "campaign"
+        df = pd.DataFrame({
+            "time": pd.date_range("2023-01-01", periods=4, freq="h", tz="UTC"),
+            "latitude": [20.5] * 4,
+            "longitude": [-155.5] * 4,
+        })
+        for lon_bin in ("lon_-156_-154", "lon_-158_-156"):
+            part = data_dir / "lat_bin=lat_20_22" / f"lon_bin={lon_bin}"
+            part.mkdir(parents=True)
+            df.to_parquet(part / "part-0.parquet")
+
+        result = generate_report(data_dir, output_format="json")
+
+        assert result["partitioning"] == {"lat_bins": 1, "lon_bins": 2}
+        assert result["summary"]["total_rows"] == 8
+        assert result["summary"]["total_columns"] == 5
+        columns = [name for names in result["columns"].values() for name in names]
+        assert {"lat_bin", "lon_bin"} <= set(columns)
+        assert "run" not in columns
+
     def test_generate_report_to_file(self, tmp_path: Path):
         """Test generate_report writing to file."""
         from oceanstream.geotrack.report import generate_report

@@ -83,21 +83,40 @@ def find_parquet_files(dataset_path: Path) -> list[Path]:
     """
     # Use a single recursive glob pattern that covers all depths
     pattern = str(dataset_path / "**" / "*.parquet")
-    files = glob.glob(pattern, recursive=True)
+    files = sorted(glob.glob(pattern, recursive=True))
 
     # Exclude files in stac directory
     return [Path(f) for f in files if "/stac/" not in str(f)]
 
 
-def load_dataset(parquet_files: list[Path]) -> pd.DataFrame:
+def _hive_partitions(parquet_file: Path, dataset_path: Path | None = None) -> dict[str, str]:
+    """The ``key=value`` folders a partition file lies in, such as ``lat_bin=lat_20_22``.
+
+    Only the folders below ``dataset_path`` count when it is given.
+    """
+    folder = Path(parquet_file).parent
+    if dataset_path is not None:
+        try:
+            folder = folder.relative_to(dataset_path)
+        except ValueError:
+            pass
+    return dict(part.split("=", 1) for part in folder.parts if "=" in part)
+
+
+def load_dataset(parquet_files: list[Path], dataset_path: Path | None = None) -> pd.DataFrame:
     """Load all parquet files into a single DataFrame.
-    
+
+    Each file's hive partition folders, ``lat_bin`` and ``lon_bin`` for a geotrack
+    dataset, become columns, as they are when the dataset is read as a whole.
+
     Args:
         parquet_files: List of paths to parquet files.
-        
+        dataset_path: The dataset's root folder; partition folders are read below it.
+            Without it, every ``key=value`` folder of a file's path counts.
+
     Returns:
         Combined DataFrame with all data.
-        
+
     Raises:
         ValueError: If no parquet files found or none could be read.
     """
@@ -107,11 +126,17 @@ def load_dataset(parquet_files: list[Path]) -> pd.DataFrame:
     dfs = []
     for pf in parquet_files:
         try:
-            df = pq.read_table(pf).to_pandas()
-            dfs.append(df)
+            # ParquetFile reads the file's own columns with every PyArrow version.
+            # read_table(path) also added the partition folders up to PyArrow 24 and
+            # stopped with 25, so they are added here.
+            df = pq.ParquetFile(pf).read().to_pandas()
         except Exception:
             # Skip files that can't be read
-            pass
+            continue
+        for key, value in _hive_partitions(pf, dataset_path).items():
+            if key not in df.columns:
+                df[key] = value
+        dfs.append(df)
 
     if not dfs:
         raise ValueError("Could not read any parquet files")
@@ -564,7 +589,7 @@ def generate_report(
     # Load dataset
     if verbose:
         print("[report] Loading dataset...", file=sys.stderr)
-    df = load_dataset(parquet_files)
+    df = load_dataset(parquet_files, dataset_path)
     if verbose:
         print(f"[report] Loaded {len(df):,} rows", file=sys.stderr)
 
