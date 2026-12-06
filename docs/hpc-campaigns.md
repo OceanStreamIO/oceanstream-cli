@@ -115,6 +115,8 @@ A cruise whose raw data does not fit scratch at once runs with `job.days_per_job
 
 True EK60 files need `"--sonar-model", "EK60"` in `pipeline.args`, whatever folder they are in (the default is EK80). With `"--encode-mode", "auto"`, a file that holds complex and power channels (WBT and GPT under EK80 software) gets every channel, each calibrated from its own samples; `power` or `complex` keeps only that kind. A complex channel whose pulse changes inside a group of files keeps that group's commonest pulse, because echopype cannot calibrate it otherwise; files with different settings are combined apart and joined. `--single-pulse` keeps only the channel's commonest pulse of the whole day, for a change between files that would otherwise put a step in Sv. Dropped pings are logged and listed in the Sv attribute `pings_dropped_for_changing_pulse`.
 
+EK80 files that hold FM pings (EX1903L2's 70 kHz WBT, EX2503's first three days) are left out unless `pipeline.args` has `"--fm-channels", "include"`, which also needs `--sv-per-file` and `--sv-range-bin-m`; the FM channel then gets Sv of its own, and the preset can have tables for it. See [fm-channels.md](fm-channels.md).
+
 `oceanstream hpc run-cruise <ID> --dry-run` prints the batch script without touching the cluster.
 
 ## 5. Run
