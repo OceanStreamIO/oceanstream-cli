@@ -219,15 +219,15 @@ def coerce(spec: FieldSpec, value: Any, where: str) -> Any:  # noqa: PLR0911, PL
     raise PresetError(f"{where} has an unknown field type {spec.type!r}.")
 
 
-def validate_frequency(freq: int, raw: Any) -> tuple[GroupParams, list[str]]:
-    """Validate one frequency's parameter tables.
+def validate_frequency(freq: int, raw: Any, *, fm: bool = False) -> tuple[GroupParams, list[str]]:
+    """Validate one frequency's parameter tables (with *fm*, its ``FM`` table).
 
     Returns the normalised parameters and notes about dropped retired keys.
 
     Raises:
         PresetError: naming the frequency, filter and parameter that failed.
     """
-    label = f"{freq} Hz"
+    label = f"{freq} Hz FM" if fm else f"{freq} Hz"
     if not isinstance(raw, dict):
         raise PresetError(f"{label}: expected a table keyed by filter.")
     stray_groups = set(raw) - set(GROUPS)
@@ -307,10 +307,11 @@ def _check_cross_field(label: str, groups: GroupParams) -> None:
         raise PresetError(f"{label} background: guard_mode 'outside_band' needs guard_band.")
 
 
-def inert_in_batch(params: dict[int, GroupParams]) -> list[str]:
+def inert_in_batch(params: dict[int, GroupParams], *, fm: bool = False) -> list[str]:
     """Parameters set in *params* that the batch pipeline never reads."""
+    suffix = " FM" if fm else ""
     return [
-        f"{freq} Hz {spec.where}"
+        f"{freq} Hz{suffix} {spec.where}"
         for freq, groups in sorted(params.items())
         for spec in FIELDS
         if not spec.batch and spec.name in groups[spec.group]

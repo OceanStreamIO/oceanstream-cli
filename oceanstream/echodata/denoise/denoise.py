@@ -8,6 +8,7 @@ dispatch and pulse-length selection.
 from __future__ import annotations
 
 from oceanstream.echodata.products import open_product_uri
+from oceanstream.echodata.waveform import is_fm_channel, keyed_params_for
 import json
 import logging
 from pathlib import Path
@@ -38,7 +39,8 @@ def _params_for_channel(
         return it unchanged.
       - Otherwise pick the entry keyed by the channel's
         ``frequency_nominal`` (supports int/str keys like ``38000`` /
-        ``"38000"``).
+        ``"38000"``). An FM channel takes the ``"38000 FM"`` entry when
+        there is one.
       - If *pulse_length* is supplied (``"short_pulse"`` or
         ``"long_pulse"``) and the per-frequency entry contains that
         sub-key, return the sub-dict.  The sub-dict may be ``None``
@@ -52,13 +54,8 @@ def _params_for_channel(
 
     # Resolve frequency key
     freq = float(ch_ds["frequency_nominal"].compute().item())
-    key_str = str(int(freq))
-
-    if freq in param_sets:
-        entry = param_sets[freq]
-    elif key_str in param_sets:
-        entry = param_sets[key_str]
-    else:
+    entry = keyed_params_for(param_sets, freq, is_fm_channel(ch_ds))
+    if entry is None:
         logger.warning(f"{freq} Hz parameters missing, skipping channel")
         return None
 

@@ -5,6 +5,10 @@ A preset file is an ordinary denoise config TOML (``[echodata.denoise]`` and one
 scripts and the Denoise Lab all read it as they read any config. A ``[preset]`` table on
 top records what the parameters were tuned for and which survey days they were checked
 on. Unknown keys in ``[preset]`` and in the parameter tables are errors, not ignored.
+
+A frequency may also hold an ``FM`` table (``[echodata.denoise.frequency_params.<Hz>.FM]``
+with the same four filters, and ``[echodata.integration.<Hz>.FM]``) for the band-averaged
+FM channel of that transducer; FM channels without one use the frequency's CW tables.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from oceanstream.echodata.config import DenoiseConfig
+from oceanstream.echodata.waveform import FM_TABLE
 
 from .schema import (
     GROUPS,
@@ -93,8 +98,11 @@ class Preset:
     cascade: bool = False
     #: {Hz: {"start_depth_m": m, "max_depth_m": m, "max_noise_sv_db": dB}}: the layer each
     #: channel is integrated over in MVBS and NASC (products.integration_view). Empty: the
-    #: whole range.
-    integration: dict[int, dict[str, float]] = field(default_factory=dict)
+    #: whole range. A frequency's ``"FM"`` key holds the layer of its FM channel.
+    integration: dict[int, dict[str, Any]] = field(default_factory=dict)
+    #: {Hz: {filter: {parameter: value}}} for the FM channel of a transducer, from
+    #: ``[echodata.denoise.frequency_params.<Hz>.FM]``. Empty: FM channels use ``params``.
+    fm_params: dict[int, GroupParams] = field(default_factory=dict)
 
     @property
     def frequencies(self) -> tuple[int, ...]:
@@ -123,19 +131,27 @@ class Preset:
             content["cascade"] = True
         if self.integration:
             content["integration"] = {str(f): self.integration[f] for f in sorted(self.integration)}
+        if self.fm_params:
+            content["fm_params"] = {str(f): self.fm_params[f] for f in sorted(self.fm_params)}
         canonical = json.dumps(content, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
     def frequency_params(self) -> dict[int, dict[str, dict[str, Any]]]:
         """Parameters in the form ``DenoiseConfig.frequency_params`` holds."""
-        return {
-            freq: {
+
+        def pipeline(groups: GroupParams) -> dict[str, dict[str, Any]]:
+            return {
                 group: {name: to_pipeline_value(group, name, value)
-                        for name, value in self.params[freq][group].items()}
+                        for name, value in groups[group].items()}
                 for group in GROUPS
             }
-            for freq in self.frequencies
+
+        out: dict[int, dict[str, dict[str, Any]]] = {
+            freq: pipeline(self.params[freq]) for freq in self.frequencies
         }
+        for freq, groups in self.fm_params.items():
+            out[freq][FM_TABLE] = pipeline(groups)
+        return out
 
     def to_denoise_config(self) -> DenoiseConfig:
         return DenoiseConfig(
@@ -277,15 +293,32 @@ def parse_preset(text: str, *, source: Path | None = None, key: str = "") -> Pre
 INTEGRATION_KEYS = frozenset({"start_depth_m", "max_depth_m", "max_noise_sv_db"})
 
 
-def _integration(raw: Any, params: dict[int, Any]) -> dict[int, dict[str, float]]:
+def _integration_layer(table: Any, where: str) -> dict[str, float]:
+    if not isinstance(table, dict):
+        raise PresetError(f"{where}: expected a table.")
+    _expect_keys(table, set(INTEGRATION_KEYS), where)
+    entry: dict[str, float] = {}
+    for name, value in table.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise PresetError(f"{where}.{name} must be a number.")
+        if name == "start_depth_m" and value < 0:
+            raise PresetError(f"{where}.start_depth_m must not be negative.")
+        entry[name] = float(value)
+    if entry.get("max_depth_m", float("inf")) <= entry.get("start_depth_m", 0.0):
+        raise PresetError(f"{where}.max_depth_m must be deeper than start_depth_m.")
+    return entry
+
+
+def _integration(raw: Any, params: dict[int, Any]) -> dict[int, dict[str, Any]]:
     """``[echodata.integration.<Hz>]`` tables: where each channel's integration starts
     (``start_depth_m``), and where it ends: at ``max_depth_m`` or where its noise, in Sv,
-    exceeds ``max_noise_sv_db``, whichever is shallower."""
+    exceeds ``max_noise_sv_db``, whichever is shallower. A nested ``FM`` table is the
+    layer of that frequency's FM channel."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise PresetError("[echodata.integration] must hold one table per frequency in Hz.")
-    out: dict[int, dict[str, float]] = {}
+    out: dict[int, dict[str, Any]] = {}
     for raw_freq, table in raw.items():
         where = f"[echodata.integration.{raw_freq}]"
         try:
@@ -296,16 +329,12 @@ def _integration(raw: Any, params: dict[int, Any]) -> dict[int, dict[str, float]
             raise PresetError(f"{where}: no denoise parameters for {_khz(freq):g} kHz.")
         if not isinstance(table, dict):
             raise PresetError(f"{where}: expected a table.")
-        _expect_keys(table, set(INTEGRATION_KEYS), where)
-        entry: dict[str, float] = {}
-        for name, value in table.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise PresetError(f"{where}.{name} must be a number.")
-            if name == "start_depth_m" and value < 0:
-                raise PresetError(f"{where}.start_depth_m must not be negative.")
-            entry[name] = float(value)
-        if entry.get("max_depth_m", float("inf")) <= entry.get("start_depth_m", 0.0):
-            raise PresetError(f"{where}.max_depth_m must be deeper than start_depth_m.")
+        cw = {k: v for k, v in table.items() if k != FM_TABLE}
+        entry: dict[str, Any] = _integration_layer(cw, where)
+        if FM_TABLE in table:
+            entry[FM_TABLE] = _integration_layer(
+                table[FM_TABLE], f"[echodata.integration.{raw_freq}.{FM_TABLE}]"
+            )
         out[freq] = entry
     return out
 
@@ -317,18 +346,23 @@ def _build(data: dict[str, Any], *, source: Path | None, key: str) -> Preset:  #
         raise PresetError("no [echodata.denoise.frequency_params.<Hz>] tables.")
 
     params: dict[int, GroupParams] = {}
+    fm_params: dict[int, GroupParams] = {}
     notes: list[str] = []
     for raw_freq, groups in raw_params.items():
         try:
             freq = int(raw_freq)
         except ValueError as e:
             raise PresetError(f"frequency key {raw_freq!r} is not a number in Hz.") from e
+        if isinstance(groups, dict) and FM_TABLE in groups:
+            groups = dict(groups)
+            fm_params[freq], dropped = validate_frequency(freq, groups.pop(FM_TABLE), fm=True)
+            notes += dropped
         params[freq], dropped = validate_frequency(freq, groups)
         notes += dropped
     notes += [
         f"{p} is ignored by the batch pipeline unless --background-estimator quantile"
         if p.endswith("depth_quantile") else f"{p} is ignored by the batch pipeline"
-        for p in inert_in_batch(params)
+        for p in inert_in_batch(params) + inert_in_batch(fm_params, fm=True)
     ]
 
     methods = tuple(denoise.get("methods", GROUPS))
@@ -338,7 +372,7 @@ def _build(data: dict[str, Any], *, source: Path | None, key: str) -> Preset:  #
     _expect_keys(denoise, {"methods", "use_frequency_specific", "frequency_params",
                            "reference_ping_interval_s", "session_gap_minutes", "cascade"},
                  "[echodata.denoise]")
-    timing = {}
+    timing: dict[str, Any] = {}
     for name in ("reference_ping_interval_s", "session_gap_minutes"):
         value = denoise.get(name)
         if value is not None:
@@ -359,7 +393,8 @@ def _build(data: dict[str, Any], *, source: Path | None, key: str) -> Preset:  #
         return Preset(key=key or stem, name=key or stem, status="external", summary="",
                       description="", derived_from="", applies_to=AppliesTo(),
                       validations=(), methods=methods, params=params, source=source,
-                      notes=tuple(notes), integration=integration, **timing)
+                      notes=tuple(notes), integration=integration, fm_params=fm_params,
+                      **timing)
 
     _expect_keys(meta, {"key", "name", "status", "summary", "description", "derived_from",
                         "applies_to", "validations"}, "[preset]")
@@ -389,6 +424,7 @@ def _build(data: dict[str, Any], *, source: Path | None, key: str) -> Preset:  #
         source=source,
         notes=tuple(notes),
         integration=integration,
+        fm_params=fm_params,
         **timing,
     )
 

@@ -15,7 +15,6 @@ xr = pytest.importorskip("xarray")
 pd = pytest.importorskip("pandas")
 
 from oceanstream.echodata.compute.sv import (
-    FM_SUFFIX,
     band_centre,
     beam_group_kinds,
     channel_encode_modes,
@@ -23,6 +22,7 @@ from oceanstream.echodata.compute.sv import (
     has_fm,
     needs_reconversion,
 )
+from oceanstream.echodata.waveform import FM_SUFFIX
 
 _SCRIPTS = Path(__file__).resolve().parents[4] / "scripts" / "batch_processing"
 

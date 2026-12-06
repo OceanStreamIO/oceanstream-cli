@@ -86,23 +86,31 @@ INTEGRATION_NOTE = (
 )
 
 
-def _outside_layer(ds: xr.Dataset, layers: Mapping[int, Mapping[str, float]]):
+def _outside_layer(
+    ds: xr.Dataset, layers: Mapping[int, Mapping[str, Any]]
+) -> tuple[xr.DataArray, dict[str, dict[str, Any]]]:
     """Cells outside each channel's integration layer, and the layer per channel label.
 
     A channel's layer starts at ``start_depth_m`` and ends at ``max_depth_m`` or where its
     noise, as Sv at that range (the per-ping noise level plus spreading and absorption loss),
     exceeds ``max_noise_sv_db``, whichever comes first. Frequencies without an entry are not
-    limited.
+    limited. An FM channel uses its frequency's ``FM`` table when there is one.
     """
     import xarray as xr
+
+    from oceanstream.echodata.waveform import fm_entry, fm_flags
 
     freqs = ds["frequency_nominal"]
     extra = [d for d in freqs.dims if d != "channel"]
     if extra:
         freqs = freqs.isel({d: 0 for d in extra})
+    fm = fm_flags(ds)
+    if fm.size != ds.sizes["channel"]:
+        fm = np.zeros(ds.sizes["channel"], dtype=bool)
     start, depth_max, noise_max, used = [], [], [], {}
-    for label, freq in zip(ds["channel"].values, np.ravel(freqs.values), strict=True):
+    for label, freq, is_fm in zip(ds["channel"].values, np.ravel(freqs.values), fm, strict=True):
         entry = next((v for f, v in layers.items() if np.isclose(float(f), float(freq))), {})
+        entry = fm_entry(entry, bool(is_fm))
         start.append(float(entry.get("start_depth_m", 0.0)))
         depth_max.append(float(entry.get("max_depth_m", np.inf)))
         noise_max.append(float(entry.get("max_noise_sv_db", np.inf)))
@@ -120,7 +128,7 @@ def _outside_layer(ds: xr.Dataset, layers: Mapping[int, Mapping[str, float]]):
 
 
 def integration_view(
-    ds: xr.Dataset, layers: Mapping[int, Mapping[str, float]] | None = None
+    ds: xr.Dataset, layers: Mapping[int, Mapping[str, Any]] | None = None
 ) -> xr.Dataset:
     """Resolved masked Sv, prepared for echo integration (MVBS and NASC).
 

@@ -235,10 +235,6 @@ def beam_group_kinds(echodata: "EchoData") -> dict[str, tuple[str, str]]:
     return kinds
 
 
-#: Appended to an FM channel's name in Sv, so it sits next to the same transducer's CW channel.
-FM_SUFFIX = " FM"
-
-
 def band_centre(beam: "xr.Dataset", channel: str) -> float:
     """The centre of an FM channel's transmitted band (Hz), its commonest over the pings."""
     import numpy as np

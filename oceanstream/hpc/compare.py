@@ -43,14 +43,29 @@ def compare_variable(va: Any, vb: Any, atol: float) -> dict[str, Any]:
     return rec
 
 
-def compare_store(fs_a: Any, path_a: str, fs_b: Any, path_b: str, atol: float
-                  ) -> dict[str, Any]:
+def _shared_channels(a: Any, b: Any) -> tuple[Any, Any, dict[str, Any]]:
+    """*a* and *b* on the channels both have, in *a*'s order, and the channels left out."""
+    if "channel" not in a.dims or "channel" not in b.dims:
+        return a, b, {}
+    ref = [str(c) for c in a["channel"].values]
+    new = [str(c) for c in b["channel"].values]
+    shared = [c for c in ref if c in set(new)]
+    info = {"channels_only_in_ref": [c for c in ref if c not in set(new)],
+            "channels_only_in_new": [c for c in new if c not in set(ref)]}
+    return a.sel(channel=shared), b.sel(channel=shared), info
+
+
+def compare_store(fs_a: Any, path_a: str, fs_b: Any, path_b: str, atol: float,
+                  shared_channels: bool = False) -> dict[str, Any]:
     import xarray as xr  # noqa: PLC0415 - optional dependency
 
     a = xr.open_zarr(fs_a.get_mapper(path_a), consolidated=None)
     b = xr.open_zarr(fs_b.get_mapper(path_b), consolidated=None)
+    left_out: dict[str, Any] = {}
+    if shared_channels:
+        a, b, left_out = _shared_channels(a, b)
     out: dict[str, Any] = {"dims_ref": dict(a.sizes), "dims_new": dict(b.sizes), "vars": {},
-                           "ok": True}
+                           "ok": True, **left_out}
     if dict(a.sizes) != dict(b.sizes):
         return {**out, "ok": False, "error": "dimension mismatch"}
     out["coords_equal"] = {c: bool(a[c].equals(b[c])) for c in a.coords if c in b.coords}
@@ -67,8 +82,11 @@ def compare_store(fs_a: Any, path_a: str, fs_b: Any, path_b: str, atol: float
 
 
 def compare_days(ref: str, new: str, atol: float = 1e-6, report_json: str = "",
-                 echo: Any = print) -> dict[str, Any]:
-    """Compare the day directories *ref* and *new* (local paths or URLs)."""
+                 echo: Any = print, shared_channels: bool = False) -> dict[str, Any]:
+    """Compare the day directories *ref* and *new* (local paths or URLs).
+
+    With *shared_channels*, each store is compared on the channels both runs have.
+    """
     import dask  # noqa: PLC0415 - optional dependency
     import fsspec  # noqa: PLC0415
 
@@ -85,8 +103,12 @@ def compare_days(ref: str, new: str, atol: float = 1e-6, report_json: str = "",
         if s not in new_stores:
             continue
         echo(f"== {s}")
-        r = compare_store(fs_a, f"{ra.rstrip('/')}/{s}", fs_b, f"{rb.rstrip('/')}/{s}", atol)
+        r = compare_store(fs_a, f"{ra.rstrip('/')}/{s}", fs_b, f"{rb.rstrip('/')}/{s}", atol,
+                          shared_channels=shared_channels)
         report["stores"][s] = r
+        for side in ("ref", "new"):
+            if r.get(f"channels_only_in_{side}"):
+                echo(f"   channels only in {side} (not compared): {r[f'channels_only_in_{side}']}")
         all_ok = all_ok and r["ok"]
         for v, rec in r.get("vars", {}).items():
             if "max_abs_diff" in rec or not rec.get("ok", True):

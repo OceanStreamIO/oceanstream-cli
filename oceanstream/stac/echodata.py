@@ -114,6 +114,52 @@ def _open_zarr(fs, path: str):
     return xr.open_zarr(fs.get_mapper(path), consolidated=None, chunks=None, decode_timedelta=False)
 
 
+def _waveforms(ds: Any) -> set[tuple[float, str, Optional[float], Optional[float]]]:
+    """(frequency, "CW" or "FM", band start, band stop) per channel of a store."""
+    import numpy as np
+
+    from oceanstream.echodata.waveform import fm_flags
+
+    if "channel" not in ds.dims or "frequency_nominal" not in ds.variables:
+        return set()
+
+    def per_channel(name: str) -> Optional[np.ndarray]:
+        if name not in ds.variables:
+            return None
+        var = ds[name]
+        extra = [d for d in var.dims if d != "channel"]
+        if extra:
+            var = var.isel({d: 0 for d in extra})
+        return np.ravel(var.values) if var.dims == ("channel",) else None
+
+    nominal = per_channel("frequency_nominal")
+    if nominal is None:
+        return set()
+    fm = fm_flags(ds)
+    start = per_channel("transmit_frequency_start")
+    stop = per_channel("transmit_frequency_stop")
+    out = set()
+    for i, freq in enumerate(nominal):
+        if not np.isfinite(freq):
+            continue
+        if fm.size == nominal.size and fm[i]:
+            lo = float(start[i]) if start is not None else None
+            hi = float(stop[i]) if stop is not None else None
+            out.add((float(freq), "FM", lo, hi))
+        else:
+            out.add((float(freq), "CW", None, None))
+    return out
+
+
+def _waveform_summary(items: list[dict]) -> dict[str, Any]:
+    """``oceanstream:waveforms`` for a collection: only when an item has an FM channel."""
+    entries = {(w["frequency"], w["waveform"]) for i in items
+               for w in i["properties"].get("oceanstream:waveforms", [])}
+    if not any(w == "FM" for _, w in entries):
+        return {}
+    return {"oceanstream:waveforms": sorted({w for _, w in entries})}
+
+
 def _track(ds, max_points: int) -> Optional[list[list[float]]]:
     """Downsampled [lon, lat] track from a dataset's position variables."""
     import numpy as np
@@ -176,6 +222,7 @@ def build_day_item(
     assets: dict[str, dict] = {}
     t_min = t_max = None
     frequencies: set[float] = set()
+    waveforms: set[tuple[float, str, Optional[float], Optional[float]]] = set()
     track: Optional[list[list[float]]] = None
     track_rank = -1  # prefer positions from nasc > pruned > denoised > sv
     rank = {"nasc": 4, "pruned": 3, "denoised": 2, None: 1}
@@ -212,6 +259,7 @@ def build_day_item(
                         software[str(name)] = str(version)
                 if "frequency_nominal" in ds.variables:
                     frequencies.update(float(f) for f in np.ravel(ds["frequency_nominal"].values) if np.isfinite(f))
+                    waveforms.update(_waveforms(ds))
                 r = rank.get(product, 0)
                 if r > track_rank:
                     t = _track(ds, max_track_points)
@@ -297,6 +345,13 @@ def build_day_item(
         "oceanstream:georeferenced": geometry is not None,
         "created": _iso(datetime.now(timezone.utc)),
     }
+    if any(w == "FM" for _, w, _, _ in waveforms):
+        # Only with an FM channel (--fm-channels include), so CW items stay as they were:
+        # a transducer's CW and band-averaged FM channels share their nominal frequency.
+        props["oceanstream:waveforms"] = [
+            {"frequency": f, "waveform": w, **({"band": [lo, hi]} if w == "FM" else {})}
+            for f, w, lo, hi in sorted(waveforms, key=lambda t: (t[0], t[1], t[2] or 0, t[3] or 0))
+        ]
     if software:
         # Processing extension: only declared when these fields are present,
         # since the schema rejects an extension with none of its fields.
@@ -365,6 +420,7 @@ def build_collection(
         "summaries": {
             "oceanstream:frequencies": sorted({f for i in items for f in i["properties"].get("oceanstream:frequencies", [])}),
             "oceanstream:days": days,
+            **_waveform_summary(items),
         },
         "links": [
             {"rel": "item", "href": f"./{i['properties']['oceanstream:day']}/{ITEM_FILENAME}", "type": "application/geo+json"}

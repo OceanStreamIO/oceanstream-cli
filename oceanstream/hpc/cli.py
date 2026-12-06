@@ -317,11 +317,17 @@ def compare_command(
     new: str = typer.Argument(..., help="Day directory to check against it."),
     atol: float = typer.Option(1e-6, help="Largest allowed absolute difference."),
     report: str = typer.Option("", "--json", help="Write the full report here."),
+    shared_channels: bool = typer.Option(
+        False, "--shared-channels",
+        help="Compare only the channels both stores have, e.g. a run with FM channels "
+             "added (--fm-channels include) against one without; the others are listed.",
+    ),
 ) -> None:
     """Compare two runs of the same day store by store; exit 1 if they differ."""
     from .compare import compare_days  # noqa: PLC0415 - needs xarray and dask
 
-    if not compare_days(ref, new, atol, report, echo=typer.echo)["ok"]:
+    if not compare_days(ref, new, atol, report, echo=typer.echo,
+                        shared_channels=shared_channels)["ok"]:
         raise typer.Exit(1)
 
 

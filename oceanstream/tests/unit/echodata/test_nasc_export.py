@@ -50,6 +50,9 @@ def _expected(ds: xr.Dataset) -> pd.DataFrame:
                     "latitude": float(ds.latitude.values[d]),
                     "longitude": float(ds.longitude.values[d]),
                     "nasc_log": float(ds.NASC_log.isel(cell)),
+                    # No frequency_nominal in the fixture; CW channels.
+                    "frequency_nominal": np.nan,
+                    "waveform_mode": "CW",
                 })
     return pd.DataFrame(rows)
 

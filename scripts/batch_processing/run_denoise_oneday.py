@@ -24,6 +24,7 @@ from oceanstream.echodata.config import DenoiseConfig
 from oceanstream.echodata.denoise import drop_noisy_pings
 from oceanstream.echodata.denoise.denoise import apply_denoising
 from oceanstream.echodata.plot.echogram import plot_sv_data
+from oceanstream.echodata.waveform import is_fm_channel, keyed_params_for
 from echopype.clean import remove_background_noise as ep_remove_background_noise
 
 logging.basicConfig(
@@ -168,8 +169,8 @@ def run(day: str, category: str, base_dir: Path) -> None:
         def _remove_bgn_one_channel(ch_ds):
             ch_ds.attrs.update(parent_attrs)
             if bgn_freq_params is not None:
-                freq = str(int(ch_ds["frequency_nominal"]))
-                opts = bgn_freq_params.get(freq, bgn_global)
+                opts = keyed_params_for(bgn_freq_params, float(ch_ds["frequency_nominal"]),
+                                        is_fm_channel(ch_ds), bgn_global)
             else:
                 opts = bgn_global
             result = ep_remove_background_noise(

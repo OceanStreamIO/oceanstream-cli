@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Optional, Any, Mapping
 import os
 
+from oceanstream.echodata.waveform import FM_TABLE, frequency_key
+
 
 # ============================================================================
 # Frequency-specific parameter presets for Saildrone EK80
@@ -309,6 +311,7 @@ class DenoiseConfig:
         self,
         frequency_hz: float,
         method: str,
+        fm: bool = False,
     ) -> dict:
         """
         Get parameters for a specific frequency and method.
@@ -319,6 +322,7 @@ class DenoiseConfig:
         Args:
             frequency_hz: Nominal frequency in Hz
             method: Denoising method name
+            fm: For an FM channel: the frequency's FM table when it has one.
             
         Returns:
             Parameter dictionary for the method.
@@ -331,8 +335,12 @@ class DenoiseConfig:
         
         # Check for user-provided overrides first
         if self.frequency_params and freq_int in self.frequency_params:
-            if method in self.frequency_params[freq_int]:
-                return self.frequency_params[freq_int][method].copy()
+            overrides = self.frequency_params[freq_int]
+            fm_table = overrides.get(FM_TABLE) if fm else None
+            if isinstance(fm_table, Mapping) and method in fm_table:
+                return dict(fm_table[method])
+            if method in overrides:
+                return overrides[method].copy()
         
         # Fall back to presets
         return get_frequency_params(freq_int, method, self.pulse_length)    
@@ -400,6 +408,10 @@ class DenoiseConfig:
         When ``self.frequency_params`` restricts to a subset of
         frequencies, only those are included.  Otherwise every preset
         frequency is included.
+
+        A frequency with an FM table (``frequency_params[freq]["FM"][method]``)
+        also gets a ``"<freq> FM"`` entry, its FM table over the merged CW
+        parameters; ``waveform.keyed_params_for`` picks it for FM channels.
         """
         result: dict[str, dict] = {}
 
@@ -417,6 +429,7 @@ class DenoiseConfig:
                 params = {}
 
             # Layer user-provided overrides (try both int and str keys)
+            fm_params: dict = {}
             if self.frequency_params:
                 for key in (freq_hz, str(freq_hz)):
                     if key in self.frequency_params:
@@ -425,9 +438,15 @@ class DenoiseConfig:
                             entry = method_overrides[method]
                             if isinstance(entry, Mapping):
                                 params.update(entry)
+                        fm_table = (method_overrides.get(FM_TABLE)
+                                    if isinstance(method_overrides, Mapping) else None)
+                        if isinstance(fm_table, Mapping) and isinstance(fm_table.get(method), Mapping):
+                            fm_params.update(fm_table[method])
 
             if params:
                 result[str(freq_hz)] = params
+            if fm_params:
+                result[frequency_key(freq_hz, fm=True)] = {**params, **fm_params}
 
         return result
 

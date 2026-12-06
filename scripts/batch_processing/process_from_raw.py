@@ -1429,13 +1429,13 @@ def _compute_sv_by_channel(ed_zarr_path: str, by_channel: dict, compute_kwargs: 
     import xarray as xr
 
     from oceanstream.echodata.compute.sv import (
-        FM_SUFFIX,
         commonest_pulse,
         fill_cw_frequencies,
         fill_transmit_type,
         hold_environment,
         select_channel,
     )
+    from oceanstream.echodata.waveform import FM_SUFFIX
 
     parts = []
     dropped = {}
@@ -1523,7 +1523,8 @@ def _label_waveform(sv_ch, beam, channel: str, waveform: str):
     """
     import numpy as np
 
-    from oceanstream.echodata.compute.sv import FM_SUFFIX, band_centre
+    from oceanstream.echodata.compute.sv import band_centre
+    from oceanstream.echodata.waveform import FM_SUFFIX
 
     nominal = float(np.asarray(beam.sel(channel=channel)["frequency_nominal"].values).ravel()[0])
     start = stop = nominal
@@ -1799,7 +1800,8 @@ def _fm_targets(ed) -> tuple[dict, dict]:
     """
     import numpy as np
 
-    from oceanstream.echodata.compute.sv import FM_SUFFIX, beam_group_kinds, channel_pings
+    from oceanstream.echodata.compute.sv import beam_group_kinds, channel_pings
+    from oceanstream.echodata.waveform import FM_SUFFIX
 
     targets, by_channel = {}, {}
     for group, (encode, waveform) in beam_group_kinds(ed).items():

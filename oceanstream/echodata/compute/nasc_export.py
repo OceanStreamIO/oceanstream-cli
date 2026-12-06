@@ -157,6 +157,24 @@ def _nasc_frame(
     })
     if "NASC_log" in ds_nasc.data_vars:
         df["nasc_log"] = grid("NASC_log")[ch_idx, dist_idx, depth_idx]
+    if "channel" in ds_nasc.dims:
+        # A transducer's CW and FM channels share frequency_nominal; waveform_mode tells
+        # them apart ("<channel> FM", from --fm-channels include).
+        from oceanstream.echodata.waveform import fm_flags
+
+        freq = np.full(len(channels), np.nan)
+        if "frequency_nominal" in ds_nasc.variables:
+            nominal = ds_nasc["frequency_nominal"]
+            extra = [d for d in nominal.dims if d != "channel"]
+            if extra:
+                nominal = nominal.isel({d: 0 for d in extra})
+            if nominal.dims == ("channel",):
+                freq = np.asarray(nominal.sel(channel=channels).values, dtype=float)
+        fm = fm_flags(ds_nasc)
+        if fm.size != len(channels):
+            fm = np.zeros(len(channels), dtype=bool)
+        df["frequency_nominal"] = freq[ch_idx]
+        df["waveform_mode"] = np.where(fm, "FM", "CW").astype(object)[ch_idx]
     return df
 
 

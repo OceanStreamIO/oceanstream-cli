@@ -783,6 +783,7 @@ def denoise_day(
             from oceanstream.echodata.denoise.background_estimators import (
                 estimate_background_level,
             )
+            from oceanstream.echodata.waveform import is_fm_channel, keyed_params_for
 
             session_gap = getattr(denoise_config, "session_gap_minutes", None)
             reference_interval = getattr(denoise_config, "reference_ping_interval_s", None)
@@ -800,10 +801,13 @@ def denoise_day(
                 # A slice, not a label list: views, not per-channel copies.
                 ch_ds = ds_denoised.isel(channel=slice(index, index + 1))
 
-                # Resolve params: per-frequency if available, else global
+                # Resolve params: per-frequency if available (an FM channel's own
+                # table first), else global
                 if bgn_freq_params is not None:
-                    freq = str(int(ch_ds["frequency_nominal"].values.ravel()[0]))
-                    opts = bgn_freq_params.get(freq, bgn_global)
+                    opts = keyed_params_for(
+                        bgn_freq_params, ch_ds["frequency_nominal"].values.ravel()[0],
+                        is_fm_channel(ch_ds), bgn_global,
+                    )
                 else:
                     opts = bgn_global
                 snr = products.parse_db(opts.get("SNR_threshold", "3.0dB"))

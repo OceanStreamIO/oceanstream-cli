@@ -23,6 +23,8 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
+from oceanstream.echodata.waveform import FM_SUFFIX
+
 logger = logging.getLogger(__name__)
 
 
@@ -58,7 +60,8 @@ def _resolve_channel(
     """Resolve a channel identifier to a matching channel label in the dataset.
 
     Supports exact match or substring match (e.g. "38" matches
-    "WBT 742057-15 ES38-18").
+    "WBT 742057-15 ES38-18"). A substring matches a transducer's CW
+    channel before its FM one (``"<channel> FM"``) unless it names FM.
 
     Args:
         ds: Dataset with a ``channel`` dimension.
@@ -78,6 +81,8 @@ def _resolve_channel(
 
     # Substring/frequency match
     matches = [c for c in channels if channel in c]
+    if not channel.endswith(FM_SUFFIX):
+        matches = sorted(matches, key=lambda c: c.endswith(FM_SUFFIX))
     if matches:
         return matches[0]
 
