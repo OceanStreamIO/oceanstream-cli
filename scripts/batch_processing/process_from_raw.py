@@ -807,9 +807,45 @@ def _same(a, b, attrs: bool = True) -> bool:
     return a.identical(b) if attrs else a.equals(b)
 
 
+def _vendor_settings(ed):
+    """``Vendor_specific`` as compared between files: without ``filter_time``.
+
+    oceanstream-echopype 0.11.1a4 stamps each file's filter tables with ``filter_time``,
+    the time of that file's filter record, so it differs between files whose filters are
+    the same.
+    """
+    vendor = ed["Vendor_specific"]
+    if vendor is None or "filter_time" not in vendor.coords:
+        return vendor
+    return vendor.drop_vars("filter_time")
+
+
+def _single_filter_time(ed) -> bool:
+    """Keep only the first ``filter_time`` of a combined EchoData whose files had the same
+    filters; True when it did.
+
+    combine_echodata stacks each file's filter tables along ``filter_time``, and compute_Sv
+    then calibrates every channel file by file and merges the pieces. The files of a part
+    have the same filters (``_split_by_vendor_settings``), so one set stands for all of
+    them and the day is calibrated in one piece, as with oceanstream-echopype 0.11.1a3.
+    """
+    vendor = ed["Vendor_specific"]
+    if vendor is None or vendor.sizes.get("filter_time", 0) < 2:
+        return False
+    stacked = [name for name, var in vendor.data_vars.items() if "filter_time" in var.dims]
+    tables = vendor[stacked].drop_vars("filter_time")
+    first = tables.isel(filter_time=0)
+    if not all(tables.isel(filter_time=i).equals(first)
+               for i in range(1, vendor.sizes["filter_time"])):
+        return False
+    ed["Vendor_specific"] = vendor.isel(filter_time=[0])
+    return True
+
+
 def _split_by_vendor_settings(members: list[tuple[str, object]]) -> list[list[tuple[str, object]]]:
     """Files grouped by identical settings, in order: the ``Vendor_specific`` group
-    (filters, decimation) and the ``Platform`` variables that have no time dimension.
+    (filters, decimation; not the time of the filter record) and the ``Platform``
+    variables that have no time dimension.
 
     echopype refuses to combine files whose filter settings differ, e.g. when the
     transceiver settings change during the day, or whose drop keel offset differs, when
@@ -817,10 +853,10 @@ def _split_by_vendor_settings(members: list[tuple[str, object]]) -> list[list[tu
     """
     parts: list[list[tuple[str, object]]] = []
     for path, ed in members:
-        vendor, platform = ed["Vendor_specific"], _static_platform(ed)
+        vendor, platform = _vendor_settings(ed), _static_platform(ed)
         for part in parts:
             ref = part[0][1]
-            if (_same(vendor, ref["Vendor_specific"])
+            if (_same(vendor, _vendor_settings(ref))
                     and _same(platform, _static_platform(ref), attrs=False)):
                 part.append((path, ed))
                 break
@@ -917,6 +953,8 @@ def combine_echodata_day(
             outputs.append(members[0][0])
             continue
         ed_combined = ep.combine_echodata([ed for _, ed in members])
+        if _single_filter_time(ed_combined):
+            logger.info("  %d files share one set of filters: calibrated as one", len(members))
         combined_zarr = str(echodata_dir / f"{day_key}--{category}--combined{suffix}.zarr")
         logger.info("  Saving combined EchoData: %s", combined_zarr)
         _clean_echodata_encoding(ed_combined)

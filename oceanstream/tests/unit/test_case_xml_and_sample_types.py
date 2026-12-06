@@ -166,6 +166,45 @@ class TestSampleTypes:
             "HB-D20240215-T145956.zarr", "HB-D20240215-T173938.zarr",
             "D20240215-T183215.zarr", "D20240215-T235228.zarr"]
 
+    @staticmethod
+    def _filters_ed(stamps, coeffs):
+        """Vendor_specific as oceanstream-echopype 0.11.1a4 writes it: one filter table per
+        filter record, stamped with its time."""
+        times = pd.to_datetime(stamps)
+        vendor = xr.Dataset(
+            {"WBT_coeffs_real": (("channel", "filter_time", "WBT_filter_n"),
+                                 np.array(coeffs, dtype=float)[None, :, :]),
+             "WBT_deci_fac": (("channel", "filter_time"), np.full((1, len(times)), 6.0))},
+            coords={"channel": ["WBT 38"], "filter_time": times},
+        )
+        return _Ed({"Vendor_specific": vendor})
+
+    def test_files_with_the_same_filters_recorded_at_other_times_are_combined(self):
+        # EX2506 2025-08-26 with 0.11.1a4: every file's filter_time differs, which split
+        # the day into one part per file, each with its own water column average.
+        groups = {"power": [
+            ("f0", self._filters_ed(["2025-08-26T10:28:50"], [[1.0, 2.0]])),
+            ("f1", self._filters_ed(["2025-08-26T11:59:29"], [[1.0, 2.0]])),
+            ("f2", self._filters_ed(["2025-08-26T15:55:00"], [[1.0, 3.0]])),
+        ]}
+        parts = pfr._combine_parts(groups, "2025-08-26", "short_pulse")
+        assert [(suffix, [p for p, _ in files]) for suffix, files in parts] == [
+            ("-1", ["f0", "f1"]), ("-2", ["f2"])]
+
+    def test_combined_filters_keep_one_filter_time_when_all_the_same(self):
+        same = self._filters_ed(["2025-08-26T10:28:50", "2025-08-26T11:59:29"],
+                                [[1.0, 2.0], [1.0, 2.0]])
+        assert pfr._single_filter_time(same)
+        assert list(same["Vendor_specific"]["filter_time"].values) == [
+            np.datetime64("2025-08-26T10:28:50", "ns")]
+        assert same["Vendor_specific"]["WBT_coeffs_real"].shape == (1, 1, 2)
+
+        changed = self._filters_ed(["2025-08-26T10:28:50", "2025-08-26T11:59:29"],
+                                   [[1.0, 2.0], [1.0, 3.0]])
+        assert not pfr._single_filter_time(changed)
+        assert changed["Vendor_specific"].sizes["filter_time"] == 2
+        assert not pfr._single_filter_time(self._vendor_ed(6))
+
     def test_settings_split_within_each_sample_type(self):
         groups = {"complex": [("c0", self._vendor_ed(6)), ("c1", self._vendor_ed(6))],
                   "power": [("p0", self._vendor_ed(6)), ("p1", self._vendor_ed(3))]}
