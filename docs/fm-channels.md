@@ -4,7 +4,7 @@ EK80 WBT transceivers can transmit FM (chirp) pulses, and a cruise can switch a 
 
 ## What it needs
 
-- **The echopype fork's `oceanstream-fm` branch** (`oceanstream-echopype` 0.11.1a4 or later, Python 3.12+). It carries upstream echopype's handling of mixed files (#1508): conversion writes power, complex CW and complex FM samples into separate beam groups and labels each in `Sonar/waveform_encode_descr`. Converted stores from earlier versions have no labels; `--reuse-converted` does not use them for EK80 files, which are converted again.
+- **The echopype fork's `oceanstream-integration` branch as rebuilt on upstream main in December 2026** (`oceanstream-echopype` 0.11.1a4 or later, Python 3.12+). It carries upstream echopype's handling of mixed files (#1508): conversion writes power, complex CW and complex FM samples into separate beam groups and labels each in `Sonar/waveform_encode_descr`. Converted stores from earlier versions have no labels; `--reuse-converted` does not use them for EK80 files, which are converted again.
 - **`--sv-per-file`.** Files of one day can have different beam-group layouts (power only, or power and complex FM), and echopype cannot combine those, so Sv is computed per file and joined.
 - **A range bin (`--sv-range-bin-m`, e.g. 0.18).** FM samples are about 16 times denser than CW ones; binning puts both on the same grid before the join.
 
@@ -30,4 +30,4 @@ Downstream:
 - **WBT power channels and `tau_effective`.** Upstream echopype (#1621) computes the effective pulse duration of WBT power channels from the transmit signal, validated against Matecho and pyEcholab; the earlier fork used the nominal duration. On EX1903's 70 kHz WBT at 2.048 ms this raises Sv by 0.44 dB. Upstream's value is kept (decided 2026-12-06), so WBT power Sv from this version is higher than in products made with oceanstream-echopype 0.11.1a3 or earlier. When a power beam group holds GPT and WBT channels together, the computation fails for the whole group and every channel falls back to the nominal duration, with a warning.
 - **The Denoise Lab** does not show FM channels yet.
 
-The status of the fork against upstream is in `UPSTREAM_STATUS.md` on its `oceanstream-fm` branch.
+The status of the fork against upstream is in `UPSTREAM_STATUS.md` on its `oceanstream-integration` branch.

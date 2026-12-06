@@ -85,7 +85,7 @@ seabirdscientific = ">=2.7,<2.7.9"
 # Optional dependencies for specific processing modules
 
 # Echodata dependencies (pinned for echopype compatibility)
-# OceanStreamIO's echopype fork (branch oceanstream-fm, rebased on upstream main with its
+# OceanStreamIO's echopype fork (branch oceanstream-integration, rebuilt on upstream main with its
 # CW/FM beam groups), published on PyPI under its own name. It installs the `echopype`
 # import package, so it replaces upstream echopype. It needs Python 3.12 or later.
 oceanstream-echopype = { version = "==0.11.1a4", python = ">=3.12", optional = true }
