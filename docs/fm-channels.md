@@ -27,7 +27,7 @@ Downstream:
 ## Known limits
 
 - **Pings with transmit type `FMD`** are dropped by echopype during conversion without a warning. Count them on a new cruise before trusting a day's coverage.
-- **WBT power channels and `tau_effective`.** Upstream echopype (#1621) computes the effective pulse duration of WBT power channels from the transmit signal; the earlier fork used the nominal duration. On EX1903's 70 kHz WBT at 2.048 ms this raises Sv by 0.44 dB. When a power beam group holds GPT and WBT channels together, the computation fails for the whole group and every channel falls back to the nominal duration, with a warning.
+- **WBT power channels and `tau_effective`.** Upstream echopype (#1621) computes the effective pulse duration of WBT power channels from the transmit signal, validated against Matecho and pyEcholab; the earlier fork used the nominal duration. On EX1903's 70 kHz WBT at 2.048 ms this raises Sv by 0.44 dB. Upstream's value is kept (decided 2026-12-06), so WBT power Sv from this version is higher than in products made with oceanstream-echopype 0.11.1a3 or earlier. When a power beam group holds GPT and WBT channels together, the computation fails for the whole group and every channel falls back to the nominal duration, with a warning.
 - **The Denoise Lab** does not show FM channels yet.
 
 The status of the fork against upstream is in `UPSTREAM_STATUS.md` on its `oceanstream-fm` branch.
