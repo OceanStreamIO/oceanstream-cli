@@ -52,7 +52,7 @@ def test_quantile_sits_closer_to_the_noise_on_single_ping_blocks():
 def test_quantile_follows_a_raised_ping():
     ds = _noise_sv(raised_ping=30, raise_db=RAISE_DB)
     level = estimate_background_level(ds, "quantile", ping_num=1, range_sample_num=30)
-    rise = float(level.isel(ping_time=30)) - float(level.drop_isel(ping_time=30).median())
+    rise = level.isel(ping_time=30).item() - float(level.drop_isel(ping_time=30).median())
     assert rise == pytest.approx(RAISE_DB, abs=1.5)
 
 

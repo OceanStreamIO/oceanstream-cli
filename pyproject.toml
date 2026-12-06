@@ -89,8 +89,10 @@ seabirdscientific = ">=2.7,<2.7.9"
 # CW/FM beam groups), published on PyPI under its own name. It installs the `echopype`
 # import package, so it replaces upstream echopype. It needs Python 3.12 or later.
 oceanstream-echopype = { version = "==0.11.1a4", python = ">=3.12", optional = true }
-# The fork requires numpy 2.3, xarray 2026.1 and zarr 3.
-numpy = { version = ">=2.3", optional = true }
+# The fork requires numpy 2.3, xarray 2026.1 and zarr 3. numpy stays on 2.3, as in
+# requirements-hpc.txt: 2.5 makes float() of a one-element array an error, and the
+# pipeline has not been checked for that.
+numpy = { version = ">=2.3,<2.4", optional = true }
 xarray = { version = ">=2026.1", optional = true }
 dask = { version = ">=2024.9.0", extras = ["complete"], optional = true }
 distributed = { version = ">=2024.9.0", optional = true }
