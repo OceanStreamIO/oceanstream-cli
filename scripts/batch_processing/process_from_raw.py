@@ -1905,6 +1905,27 @@ def _fill_missing_positions(ds_Sv):
     return ds_Sv
 
 
+def _trim_repeated_pings(parts: list) -> list | None:
+    """The parts cut so that their pings follow one another, or None if they interleave.
+
+    A ping can close one raw file and open the next; it is sliced off the later part.
+    Parts already in time order then join without sortby and drop_duplicates, whose dask
+    take turns a day of per-file stores (--sv-per-file) into millions of tasks.
+    """
+    out, last = [], None
+    for part in parts:
+        times = part.indexes["ping_time"]
+        if times.size and not (times.is_monotonic_increasing and times.is_unique):
+            return None
+        if times.size and last is not None and times[0] < last:
+            return None
+        repeated = bool(times.size) and last is not None and times[0] == last
+        out.append(part.isel(ping_time=slice(1, None)) if repeated else part)
+        if times.size:
+            last = times[-1]
+    return out
+
+
 def _join_sv_parts(parts: list):
     """Sv of one day's groups of files (e.g. complex and power/angle), joined in time."""
     import ast
@@ -1922,7 +1943,8 @@ def _join_sv_parts(parts: list):
     if labels:
         parts = [part.drop_vars([c for c in WAVEFORM_COORDS if c in part.coords])
                  for part in parts]
-    ds_Sv = xr.concat(parts, dim="ping_time", join="outer", data_vars="minimal",
+    ordered = _trim_repeated_pings(parts)
+    ds_Sv = xr.concat(ordered or parts, dim="ping_time", join="outer", data_vars="minimal",
                       coords="minimal", compat="override", combine_attrs="override")
     # Variables along channel only (frequency_nominal, ...) come from the first part, which
     # may lack channels of the others: fill them from every part.
@@ -1955,11 +1977,11 @@ def _join_sv_parts(parts: list):
         dropped.update(ast.literal_eval(part["Sv"].attrs.get(PULSE_DROPPED_ATTR, "{}")))
     if dropped:
         ds_Sv["Sv"].attrs[PULSE_DROPPED_ATTR] = str(dict(dropped))
-    ds_Sv = ds_Sv.sortby("ping_time")
     # A ping can close one raw file and open the next; keep it once. Repeated ping
     # times also break joins on ping_time downstream (echopype's NASC distance).
-    n = ds_Sv.sizes["ping_time"]
-    ds_Sv = ds_Sv.drop_duplicates("ping_time", keep="first")
+    n = sum(part.sizes["ping_time"] for part in parts)
+    if ordered is None:
+        ds_Sv = ds_Sv.sortby("ping_time").drop_duplicates("ping_time", keep="first")
     if ds_Sv.sizes["ping_time"] < n:
         logger.info("  Dropped %d repeated ping times", n - ds_Sv.sizes["ping_time"])
     return ds_Sv

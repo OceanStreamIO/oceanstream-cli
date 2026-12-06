@@ -12,6 +12,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 pd = pytest.importorskip("pandas")
+da = pytest.importorskip("dask.array")
 
 from oceanstream.echodata.calibrate.case_xml import case_cal_params, load_case_xml  # noqa: E402
 
@@ -254,6 +255,22 @@ class TestFillMissingPositions:
         joined = pfr._join_sv_parts([a, b])
         assert joined.sizes["ping_time"] == 3
         assert joined.indexes["ping_time"].is_unique
+
+    def test_join_of_files_in_time_order_keeps_their_chunks(self):
+        def part(start):
+            t = pd.date_range(start, periods=4, freq="1s")
+            sv = da.arange(12, dtype="float32").reshape(1, 4, 3).rechunk((1, 2, 3)) + t.second[0]
+            return xr.Dataset({"Sv": (("channel", "ping_time", "range_sample"), sv)},
+                              coords={"channel": ["WBT 38"], "ping_time": t,
+                                      "range_sample": [0, 1, 2]})
+
+        a = part("2021-07-21T00:00:00")
+        b = part("2021-07-21T00:00:03")  # opens with a's last ping
+        joined = pfr._join_sv_parts([a, b])
+        assert joined.sizes["ping_time"] == 7
+        assert joined["Sv"].chunks[1] == (2, 2, 1, 2)  # sliced, not reindexed
+        np.testing.assert_array_equal(joined["Sv"].values[0, 3], a["Sv"].values[0, 3])
+        np.testing.assert_array_equal(joined["Sv"].values[0, 4], b["Sv"].values[0, 1])
 
 
 
