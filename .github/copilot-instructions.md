@@ -8,7 +8,7 @@ OceanStream converts oceanographic records (Saildrone and R2R CSV/GeoCSV, NMEA l
 ## Build & Test
 
 ```bash
-source venv/bin/activate                  # Python 3.11–3.13 (lint/type targets: 3.12)
+source venv/bin/activate                  # Python 3.11–3.13; echodata needs 3.12+ (lint/type targets: 3.12)
 pip install -e ".[echodata]"              # or ".[all]"; `make install` installs the core, which covers geotrack
 make test-unit                            # pytest -q oceanstream/tests/unit
 make test-integration                     # pytest -q oceanstream/tests/integration (not e2e/)
@@ -20,7 +20,7 @@ make coverage-html                        # whole suite, HTML report → ./cover
 
 Build system: **Poetry** (`poetry-core`). Entry point: `oceanstream = oceanstream.cli:app`. The project's `pyproject.toml` is the one at the repository root; `oceanstream/pyproject.toml` is an old copy.
 
-The `echodata` extra installs `oceanstream-echopype` from PyPI: OceanStreamIO's echopype fork (branch `oceanstream-integration` of OceanStreamIO/echopype), pinned to one version. It provides the `echopype` module, so uninstall an `echopype` installed from git before installing it; uninstalling `echopype` afterwards deletes the files both share. To try an unreleased fork commit: `pip install "oceanstream-echopype @ git+https://github.com/OceanStreamIO/echopype.git@<commit>"`.
+The `echodata` extra installs `oceanstream-echopype` from PyPI: OceanStreamIO's echopype fork (branch `oceanstream-fm` of OceanStreamIO/echopype, rebased on upstream main; the older `oceanstream-integration` branch keeps the CUDA and PingAccumulator code), pinned to one version. It needs Python 3.12 or later, numpy 2.3, xarray 2026.1 and zarr 3; on Python 3.11 the extra installs without it. It provides the `echopype` module, so uninstall an `echopype` installed from git before installing it; uninstalling `echopype` afterwards deletes the files both share. To try an unreleased fork commit: `pip install "oceanstream-echopype @ git+https://github.com/OceanStreamIO/echopype.git@<commit>"`.
 
 Lint and type settings are in `ruff.toml` and `mypy.ini`, but the codebase as a whole doesn't pass them, and no CI workflow runs tests or lint (`.github/workflows/` only builds Docker images). Check only the files you change (`ruff check <files>`, `mypy <files>`), and don't run `ruff format` or `ruff check --fix` on the whole package: it would rewrite most of the repository.
 

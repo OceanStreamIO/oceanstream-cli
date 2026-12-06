@@ -246,8 +246,10 @@ def background_corrected(
 ) -> xr.DataArray:
     """``Sv`` with the background noise subtracted and low-SNR cells set to NaN.
 
-    Mirrors ``echopype.clean.remove_background_noise`` operation for operation,
-    including the order of the additions, so the floats come out identical.
+    Mirrors ``echopype.clean.remove_background_noise``. The order of the additions is the
+    one of the OceanStream fork up to 0.11.1a3, which matched it bit for bit; upstream
+    echopype sums the two range terms first, so its last bits can differ (about 1e-14 dB).
+    Kept as it is so that stores written earlier rebuild to the same floats.
     """
     spreading_loss, absorption_loss = _range_terms(ds)
     sv_noise = level + spreading_loss + absorption_loss

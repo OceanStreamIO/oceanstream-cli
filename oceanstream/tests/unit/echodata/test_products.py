@@ -127,7 +127,13 @@ def layout(tmp_path, source):
 
 
 class TestBackgroundMatchesEchopype:
-    def test_corrected_sv_is_bit_identical(self, source):
+    def test_corrected_sv_matches_echopype(self, source):
+        """Same cells kept, same values to float rounding.
+
+        Upstream echopype sums spreading and absorption loss before applying them, so
+        its last bits can differ from ours (about 1e-14 dB); the fork up to 0.11.1a3
+        matched bit for bit.
+        """
         clean = pytest.importorskip("echopype.clean")
         ch = source.isel(channel=[0])
         reference = clean.remove_background_noise(
@@ -135,7 +141,9 @@ class TestBackgroundMatchesEchopype:
         )
         level = products.estimate_background_level(ch, ping_num=10, range_sample_num=8)
         ours = products.background_corrected(ch["Sv"], level, ch, 3.0)
-        np.testing.assert_array_equal(ours.values, reference["Sv_corrected"].values)
+        expected = reference["Sv_corrected"].values
+        np.testing.assert_array_equal(np.isnan(ours.values), np.isnan(expected))
+        np.testing.assert_allclose(ours.values, expected, rtol=0, atol=1e-9, equal_nan=True)
 
     def test_noise_max_caps_the_level(self, source):
         ch = source.isel(channel=[0])

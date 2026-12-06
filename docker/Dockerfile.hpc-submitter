@@ -25,7 +25,7 @@ COPY --from=tippecanoe /opt/tippecanoe/bin/ /usr/local/bin/
 # Light stack: read Zarr metadata/coords and JSON on S3. Versions match
 # requirements-hpc.txt so Items describe stores with the same zarr library.
 RUN pip install --no-cache-dir \
-        numpy==2.0.2 pandas==2.3.3 xarray==2026.7.0 zarr==3.4.0 \
+        numpy==2.3.5 pandas==2.3.3 xarray==2026.7.0 zarr==3.4.0 \
         s3fs==2025.3.2 fsspec==2025.3.2 pystac==1.15.2
 
 # The flows need only the hpc and stac packages of oceanstream, the presets and
