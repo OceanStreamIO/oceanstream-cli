@@ -558,6 +558,27 @@ class TestNASCXarray2026:
         # NASC values must be non-negative (acoustic energy integral)
         assert float(nasc["NASC"].min()) >= 0
 
+    def test_nasc_by_channel_matches_the_joint_call(self):
+        import echopype as ep
+        from oceanstream.echodata.compute.nasc import _compute_NASC_by_channel
+
+        ds = _make_sv_dataset(n_channels=3)
+        ds["depth"] = ds["echo_range"].copy()
+        # One channel stops at about 100 m, as a short-range channel padded to a longer one.
+        ds["depth"][1, :, 21:] = np.nan
+        ds["Sv"] = ds["Sv"].where(ds["depth"].notnull())
+
+        joint = ep.commongrid.compute_NASC(ds, range_bin="10m", dist_bin="0.5nmi")
+        alone = _compute_NASC_by_channel(ds, "10m", "0.5nmi")
+
+        assert list(alone["channel"].values) == list(joint["channel"].values)
+        assert alone["NASC"].dims == joint["NASC"].dims
+        xr.testing.assert_allclose(alone["NASC"], joint["NASC"])
+        assert np.isnan(alone["NASC"].sel(channel="ch1").isel(depth=-1)).all()
+        for var in ("latitude", "longitude"):
+            if var in joint:
+                xr.testing.assert_allclose(alone[var], joint[var])
+
 
 class _FakeEchoData:
     """Group access as EchoData does it: reads return copies, writes replace the group."""

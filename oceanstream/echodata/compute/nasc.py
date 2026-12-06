@@ -370,6 +370,35 @@ def validate_nasc_schema(
     return problems
 
 
+def _compute_NASC_by_channel(
+    sv_dataset: "xr.Dataset", range_bin: str, dist_bin: str
+) -> "xr.Dataset":
+    """echopype's NASC one channel at a time, joined along ``channel``.
+
+    Its intermediates are float64 copies of the whole (channel, ping, sample) grid, and on a
+    day of five channels x 61,144 pings x 8,388 samples they passed 96 GiB. Depth bins start
+    at 0 and distance bins come from the positions every channel shares, so a channel's NASC
+    is the same computed alone; where its depth stops short of another channel's, the deeper
+    bins are NaN, as in the joint call.
+    """
+    import echopype as ep
+    import xarray as xr
+
+    n = sv_dataset.sizes.get("channel", 0)
+    if n <= 1:
+        return ep.commongrid.compute_NASC(sv_dataset, range_bin=range_bin, dist_bin=dist_bin)
+    parts = [
+        ep.commongrid.compute_NASC(
+            sv_dataset.isel(channel=[i]), range_bin=range_bin, dist_bin=dist_bin
+        )
+        for i in range(n)
+    ]
+    return xr.concat(
+        parts, dim="channel", data_vars="minimal", coords="minimal",
+        compat="override", join="outer",
+    )
+
+
 def compute_nasc(
     sv_dataset: Union[Path, "xr.Dataset"],
     range_bin: str = "10m",
@@ -449,11 +478,7 @@ def compute_nasc(
     logger.info(f"  latitude range: [{float(sv_dataset['latitude'].min()):.3f}, {float(sv_dataset['latitude'].max()):.3f}]")
     logger.info(f"  depth range: [{float(sv_dataset['depth'].min()):.1f}, {float(sv_dataset['depth'].max()):.1f}] m")
     
-    ds_NASC = ep.commongrid.compute_NASC(
-        sv_dataset,
-        range_bin=range_bin,
-        dist_bin=dist_bin,
-    )
+    ds_NASC = _compute_NASC_by_channel(sv_dataset, range_bin, dist_bin)
     
     # Rebuild per-distance-bin positions from the source GPS. echopype's own
     # reduction is unreliable across flox/xarray versions and can collapse the
