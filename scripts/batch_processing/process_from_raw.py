@@ -431,7 +431,11 @@ def convert_and_save_echodata(
     if cfg.raw.reuse_converted and ed_zarr_path.is_dir():
         from echopype import open_converted
 
-        category = _detect_pulse_category(open_converted(str(ed_zarr_path), chunks={}))
+        from oceanstream.echodata.compute.sv import needs_reconversion
+
+        reused = open_converted(str(ed_zarr_path), chunks={})
+        category = ("unknown" if needs_reconversion(reused)
+                    else _detect_pulse_category(reused, cfg.raw.fm_channels))
         if category != "unknown":
             logger.info("  Reusing converted EchoData: %s [%s]", ed_zarr_path, category)
             return category, str(ed_zarr_path), file_name
@@ -466,7 +470,7 @@ def convert_and_save_echodata(
         echodata = apply_calibration(echodata, Path(cfg.raw.calibration_file))
 
     # Detect pulse category from transmit_duration_nominal
-    category = _detect_pulse_category(echodata)
+    category = _detect_pulse_category(echodata, cfg.raw.fm_channels)
 
     # Step 3: Save EchoData to local Zarr (intermediate artifact)
     logger.info("  Saving EchoData: %s [%s]", ed_zarr_path, category)
@@ -496,15 +500,26 @@ def _drop_passive_channels(echodata):
     """
     import numpy as np
 
-    beam = echodata["Sonar/Beam_group1"]
-    if beam is None or "channel_mode" not in beam:
-        return echodata, []
-    mode = beam["channel_mode"]
-    passive_ping = mode.notnull() & (mode != 0)
-    active_ping = mode.notnull() & (mode == 0)
-    listens = passive_ping.any("ping_time").values & ~active_ping.any("ping_time").values
-    dropped = [str(c) for c, only in zip(beam["channel"].values, listens) if only]
-    if not dropped and not bool(passive_ping.any()):
+    from oceanstream.echodata.compute.sv import beam_groups
+
+    groups = beam_groups(echodata)
+    # A channel can sit in more than one group (CW and FM pings); it is passive only if it
+    # never transmits in any of them.
+    passive, active = set(), set()
+    any_passive = False
+    for group in groups:
+        beam = echodata[group]
+        if "channel_mode" not in beam:
+            continue
+        mode = beam["channel_mode"]
+        passive_ping = mode.notnull() & (mode != 0)
+        active_ping = mode.notnull() & (mode == 0)
+        any_passive |= bool(passive_ping.any())
+        channels = [str(c) for c in beam["channel"].values]
+        passive.update(c for c, p in zip(channels, passive_ping.any("ping_time").values) if p)
+        active.update(c for c, a in zip(channels, active_ping.any("ping_time").values) if a)
+    dropped = sorted(passive - active)
+    if not dropped and not any_passive:
         return echodata, []
     for group in echodata.group_paths:
         ds = echodata[group]
@@ -513,9 +528,7 @@ def _drop_passive_channels(echodata):
         drop = [c for c in ds["channel"].values if str(c) in dropped]
         if drop:
             echodata[group] = ds.drop_sel(channel=drop)
-    for group in ("Sonar/Beam_group1", "Sonar/Beam_group2"):
-        if group not in echodata.group_paths:
-            continue
+    for group in groups:
         ds = echodata[group]
         if ds is None or "channel_mode" not in ds or "range_sample" not in ds.dims:
             continue
@@ -547,10 +560,10 @@ def _crop_echodata_range(echodata, max_range_m: float):
     """
     import numpy as np
 
+    from oceanstream.echodata.compute.sv import beam_groups
+
     sound_speed = float(echodata["Environment"]["sound_speed_indicative"].values.flat[0])
-    for group in ("Sonar/Beam_group1", "Sonar/Beam_group2"):
-        if group not in echodata.group_paths:
-            continue
+    for group in beam_groups(echodata):
         beam = echodata[group]
         if "range_sample" not in beam.dims or "sample_interval" not in beam:
             continue
@@ -573,18 +586,30 @@ def _crop_echodata_range(echodata, max_range_m: float):
     return echodata
 
 
-def _detect_pulse_category(echodata) -> str:
-    """Detect short_pulse vs long_pulse from transmit_duration_nominal; FM pings are broadband."""
+def _detect_pulse_category(echodata, fm_channels: str = "skip") -> str:
+    """Detect short_pulse vs long_pulse from transmit_duration_nominal; FM pings are broadband.
+
+    With *fm_channels* "include", a file with FM and CW channels takes the category of its
+    CW channels, so it joins the day's CW files; a file with FM channels only is broadband.
+    """
     import numpy as np
 
+    from oceanstream.echodata.compute.sv import beam_group_kinds
+
     try:
+        kinds = beam_group_kinds(echodata)
+        cw = [group for group, (_, waveform) in kinds.items() if waveform == "CW"]
         beam = echodata["Sonar/Beam_group1"]
         if "transmit_type" in beam and np.isin(beam.transmit_type.values, ["LFM", "FMD"]).any():
+            if fm_channels != "include" or not cw:
+                return "broadband"
+            beam = echodata[cw[0]]
+        elif len(cw) < len(kinds) and fm_channels != "include":
             return "broadband"
         td = beam.transmit_duration_nominal
         first_ping = td.isel(ping_time=0).values.astype(float)
         # If any channel has 200 kHz, it's short pulse
-        freqs = echodata["Sonar/Beam_group1"].frequency_nominal.values
+        freqs = beam.frequency_nominal.values
         has_200k = any(np.isclose(f, 200_000.0) for f in freqs)
         if has_200k:
             return "short_pulse"
@@ -736,7 +761,17 @@ def _files_with_common_channels(files: list[tuple[str, tuple, int]]) -> tuple[li
 
 
 def _encode_mode_of(ed) -> str:
-    """"complex" when the EchoData holds complex samples, else "power"."""
+    """"complex" when the EchoData holds complex samples, else "power".
+
+    With FM channels, the beam groups' kinds instead (e.g. "complex_FM+power"): such files
+    are calibrated group by group.
+    """
+    from oceanstream.echodata.compute.sv import beam_group_kinds
+
+    kinds = beam_group_kinds(ed)
+    if any(waveform == "FM" for _, waveform in kinds.values()):
+        return "+".join(sorted({f"{encode}_FM" if waveform == "FM" else encode
+                                for encode, waveform in kinds.values()}))
     beam = ed["Sonar/Beam_group1"]
     return "complex" if beam is not None and "backscatter_i" in beam.data_vars else "power"
 
@@ -1230,9 +1265,10 @@ def _globe_casts(cfg: PipelineConfig, ed, ed_zarr_path: str, gps_df: pd.DataFram
 
     import numpy as np
 
+    from oceanstream.echodata.compute.sv import all_ping_times
     from oceanstream.echodata.environment.globe import GlobeSettings, track_casts
 
-    times = pd.to_datetime(np.asarray(ed["Sonar/Beam_group1"]["ping_time"].values))
+    times = pd.to_datetime(np.asarray(all_ping_times(ed)))
     fixes = None
     if gps_df is not None and not gps_df.empty:
         start, end = times.min() - timedelta(hours=1), times.max() + timedelta(hours=1)
@@ -1258,21 +1294,22 @@ def _load_ctd(cfg: PipelineConfig, ed, ed_zarr_path: str = "",
     """
     import numpy as np
 
+    from oceanstream.echodata.compute.sv import all_ping_times, beam_groups, channel_frequencies
     from oceanstream.echodata.environment.ctd_casts import load_cchdo_ctd
 
     if cfg.raw.water_from_globe:
         path, note = _globe_casts(cfg, ed, ed_zarr_path, gps_df)
     else:
         path, note = cfg.raw.ctd_file, ""
-    beam = ed["Sonar/Beam_group1"]
-    freqs = [float(f) for f in np.unique(beam["frequency_nominal"].values)]
-    longest = float(beam.sizes["range_sample"] * np.nanmax(beam["sample_interval"].values)
-                    * NOMINAL_SOUND_SPEED / 2)
+    # FM channels take the water's absorption at the centre of their band.
+    freqs = channel_frequencies(ed)
+    longest = max(float(ed[g].sizes["range_sample"] * np.nanmax(ed[g]["sample_interval"].values)
+                        * NOMINAL_SOUND_SPEED / 2) for g in beam_groups(ed))
     profiles = load_cchdo_ctd(path, freqs,
                               max_depth_m=cfg.raw.depth_offset + 1.05 * longest + 10)
     logger.info("  CTD: %d casts from %s, %s to %s", profiles.time.size, path,
                 profiles.time.min(), profiles.time.max())
-    pings = beam["ping_time"].values
+    pings = all_ping_times(ed)
     if not note:
         from oceanstream.echodata.environment.globe import casts_file_note
 
@@ -1293,19 +1330,22 @@ def _load_ctd(cfg: PipelineConfig, ed, ed_zarr_path: str = "",
     return profiles, note
 
 
-def _ctd_environment(ed_ch, channel: str, n_samples: int, ctd, cfg: PipelineConfig):
+def _ctd_environment(ed_ch, channel: str, n_samples: int, ctd, cfg: PipelineConfig,
+                     group: str = "Sonar/Beam_group1", fm: bool = False):
     """env_params for one channel from CTD casts, the absorption per ping, and the frequency.
 
     The values are given per ping (``time1`` = the channel's ping times), which echopype
-    takes as they are.
+    takes as they are. An FM channel (*fm*) takes them at the centre of its band.
     """
     import numpy as np
     import xarray as xr
 
+    from oceanstream.echodata.compute.sv import band_centre
     from oceanstream.echodata.environment.ctd_casts import channel_environment
 
-    beam = ed_ch["Sonar/Beam_group1"]
-    freq = float(beam["frequency_nominal"].values.ravel()[0])
+    beam = ed_ch[group]
+    freq = (band_centre(beam, channel) if fm
+            else float(beam["frequency_nominal"].values.ravel()[0]))
     pings = beam["ping_time"].values
     travel = n_samples * float(np.nanmax(beam["sample_interval"].values)) / 2
     max_range = travel * NOMINAL_SOUND_SPEED
@@ -1371,7 +1411,8 @@ PULSE_DROPPED_ATTR = "pings_dropped_for_changing_pulse"
 
 
 def _compute_sv_by_channel(ed_zarr_path: str, by_channel: dict, compute_kwargs: dict,
-                           cfg: PipelineConfig, ctd=None, cal=None, modes: dict | None = None):
+                           cfg: PipelineConfig, ctd=None, cal=None, modes: dict | None = None,
+                           targets: dict | None = None):
     """Sv one channel at a time, for channels that ping in turn or with CTD casts.
 
     Each channel is calibrated on its own pings and recorded range only, then binned, and
@@ -1380,12 +1421,15 @@ def _compute_sv_by_channel(ed_zarr_path: str, by_channel: dict, compute_kwargs: 
     *ctd* (CastProfiles), each channel's sound speed and absorption come from the casts,
     and Sv is corrected to the mean absorption along each sample's path before binning.
     *modes* gives each channel's encode mode, for files that mix complex and power/angle
-    channels (see ``channel_encode_modes``).
+    channels (see ``channel_encode_modes``). *targets* (``--fm-channels include``) gives
+    each key of *by_channel* its (beam group, encode mode, waveform mode); FM channels
+    are keyed and named ``<channel> FM`` (see ``_fm_targets``).
     """
     import echopype as ep
     import xarray as xr
 
     from oceanstream.echodata.compute.sv import (
+        FM_SUFFIX,
         commonest_pulse,
         fill_cw_frequencies,
         fill_transmit_type,
@@ -1395,37 +1439,55 @@ def _compute_sv_by_channel(ed_zarr_path: str, by_channel: dict, compute_kwargs: 
 
     parts = []
     dropped = {}
-    for channel, pings in by_channel.items():
+    for key, pings in by_channel.items():
         ed_ch = ep.open_converted(ed_zarr_path, chunks={})
-        mode = modes[channel] if modes else None
-        group = "Sonar/Beam_group2" if mode == "power" else "Sonar/Beam_group1"
+        waveform = None
+        if targets:
+            group, mode, waveform = targets[key]
+            channel = key.removesuffix(FM_SUFFIX) if waveform == "FM" else key
+        else:
+            channel = key
+            mode = modes[channel] if modes else None
+            group = "Sonar/Beam_group2" if mode == "power" else "Sonar/Beam_group1"
         if "backscatter_i" in ed_ch[group]:
             kept = commonest_pulse(ed_ch[group], channel, pings)
             if kept.sum() < pings.sum():
-                dropped[channel] = int(pings.sum() - kept.sum())
+                dropped[key] = int(pings.sum() - kept.sum())
                 logger.warning("  %s: pulse changes; dropping %d of %d pings to keep the commonest",
-                               channel, dropped[channel], int(pings.sum()))
+                               key, dropped[key], int(pings.sum()))
                 pings = kept
         n_samples = select_channel(ed_ch, channel, pings, group)
         fill_transmit_type(ed_ch)
         fill_cw_frequencies(ed_ch)
         hold_environment(ed_ch)
-        ed_ch = ed_ch.chunk({"ping_time": cfg.chunks.ping_time, "range_sample": -1})
-        logger.info("  %s: %d pings, %d range samples%s", channel, int(pings.sum()), n_samples,
-                    f" [{mode}]" if mode else "")
+        ping_chunk = cfg.chunks.ping_time
+        if waveform == "FM":
+            # Pulse compression works on complex samples at the full rate: keep a chunk
+            # about the size of a CW channel's.
+            ping_chunk = max(16, ping_chunk * FM_CHUNK_REFERENCE_SAMPLES // max(n_samples, 1))
+        ed_ch = ed_ch.chunk({"ping_time": ping_chunk, "range_sample": -1})
+        logger.info("  %s: %d pings, %d range samples%s", key, int(pings.sum()), n_samples,
+                    f" [{mode}{'/' + waveform if waveform else ''}]" if mode else "")
         kwargs, used = compute_kwargs, None
         if mode:
             kwargs = {**kwargs, "encode_mode": mode}
+        if waveform:
+            kwargs = {**kwargs, "waveform_mode": "BB" if waveform == "FM" else "CW"}
         if ctd is not None:
-            env, used, freq = _ctd_environment(ed_ch, channel, n_samples, ctd, cfg)
-            kwargs = {**compute_kwargs, "env_params": env}
-        if cal is not None:
+            env, used, freq = _ctd_environment(ed_ch, channel, n_samples, ctd, cfg, group,
+                                               fm=waveform == "FM")
+            kwargs = {**kwargs, "env_params": env}
+        if cal is not None and waveform != "FM":
+            # A case XML calibrates CW channels; an FM channel keeps the file's
+            # frequency-dependent gain table.
             from oceanstream.echodata.calibrate.case_xml import case_cal_params
 
-            kwargs = {**kwargs, "cal_params": case_cal_params(ed_ch["Sonar/Beam_group1"], cal)}
+            kwargs = {**kwargs, "cal_params": case_cal_params(ed_ch[group], cal)}
         sv_ch = ep.calibrate.compute_Sv(ed_ch, **kwargs)
         if ctd is not None:
             sv_ch = _correct_absorption(sv_ch, ctd, freq, used, cfg)
+        if targets:
+            sv_ch = _label_waveform(sv_ch, ed_ch[group], channel, waveform)
         if cfg.raw.sv_range_bin_m > 0:
             sv_ch = _bin_sv_range(sv_ch, cfg.raw.sv_range_bin_m, cut_padding=False)
         parts.append(sv_ch)
@@ -1442,6 +1504,46 @@ def _compute_sv_by_channel(ed_zarr_path: str, by_channel: dict, compute_kwargs: 
     if dropped:
         ds_Sv["Sv"].attrs[PULSE_DROPPED_ATTR] = str(dropped)
     return ds_Sv
+
+
+#: Range samples of a CW channel that ``--chunk-ping-time`` is sized for (EX1903L2's GPT
+#: channels at 500 m); FM channels get proportionally fewer pings per chunk.
+FM_CHUNK_REFERENCE_SAMPLES = 2604
+
+#: Channel coordinates of Sv from ``--fm-channels include``.
+WAVEFORM_COORDS = ("waveform_mode", "transmit_frequency_start", "transmit_frequency_stop")
+
+
+def _label_waveform(sv_ch, beam, channel: str, waveform: str):
+    """One channel's Sv with its waveform and transmitted band as channel coordinates.
+
+    An FM channel is renamed ``<channel> FM``, so the transducer's CW pings (another file,
+    or another beam group) stay a channel of their own: band-averaged FM Sv and CW Sv at
+    the nominal frequency are not the same quantity.
+    """
+    import numpy as np
+
+    from oceanstream.echodata.compute.sv import FM_SUFFIX, band_centre
+
+    nominal = float(np.asarray(beam.sel(channel=channel)["frequency_nominal"].values).ravel()[0])
+    start = stop = nominal
+    if waveform == "FM":
+        ch = beam.sel(channel=channel)
+        centre = band_centre(beam, channel)
+        bands = np.column_stack([np.asarray(ch["transmit_frequency_start"].values, dtype=float),
+                                 np.asarray(ch["transmit_frequency_stop"].values, dtype=float)])
+        bands = bands[np.isfinite(bands).all(axis=1) & (bands.mean(axis=1) == centre)]
+        if len(bands):
+            start, stop = (float(v) for v in bands[0])
+        sv_ch = sv_ch.assign_coords(channel=[f"{channel}{FM_SUFFIX}"])
+    for name in WAVEFORM_COORDS:
+        if name in sv_ch.data_vars:
+            sv_ch = sv_ch.drop_vars(name)
+    return sv_ch.assign_coords(
+        waveform_mode=("channel", [waveform]),
+        transmit_frequency_start=("channel", [start]),
+        transmit_frequency_stop=("channel", [stop]),
+    )
 
 
 def _bin_sv_range(ds_Sv, target_bin_m: float, cut_padding: bool = True):
@@ -1585,18 +1687,27 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
     compute_kwargs = {}
     by_channel = None
     modes = None
+    targets = None
     if cfg.raw.sonar_model == "EK80":
         from oceanstream.echodata.compute.sv import (
             channel_encode_modes,
             channel_pings,
             fill_cw_frequencies,
             fill_transmit_type,
+            has_fm,
         )
 
         compute_kwargs["waveform_mode"] = cfg.raw.waveform_mode
         compute_kwargs["encode_mode"] = encode_mode
-        by_channel = channel_pings(ed)
-        modes = channel_encode_modes(ed) if cfg.raw.encode_mode == "auto" else None
+        if cfg.raw.fm_channels == "include" and has_fm(ed):
+            # Every channel of every beam group, each calibrated in its group's mode.
+            targets, by_channel = _fm_targets(ed)
+            encode_mode = _encode_mode_of(ed)
+            logger.info("  FM and CW channels: %s",
+                        {key: f"{e}/{w}" for key, (_, e, w) in targets.items()})
+        else:
+            by_channel = channel_pings(ed)
+            modes = channel_encode_modes(ed) if cfg.raw.encode_mode == "auto" else None
         if modes:
             import numpy as np
 
@@ -1654,7 +1765,7 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
                 Path(ed_zarr_path).name)
     if by_channel:
         ds_Sv = _compute_sv_by_channel(ed_zarr_path, by_channel, compute_kwargs, cfg, ctd=ctd,
-                                       cal=cal, modes=modes)
+                                       cal=cal, modes=modes, targets=targets)
         if ctd is not None:
             ds_Sv.attrs["environment"] = environment
     else:
@@ -1678,6 +1789,33 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
         logger.info("  Transducer depth from the Platform group: %.2f m", depth)
         ds_Sv["transducer_depth"] = ("ping_time", np.full(ds_Sv.sizes["ping_time"], depth))
     return ds_Sv, encode_mode, _platform_gps(ed)
+
+
+def _fm_targets(ed) -> tuple[dict, dict]:
+    """Every (beam group, channel) of an EchoData with FM pings: (targets, by_channel).
+
+    *targets* maps a key to (group, encode mode, waveform mode), *by_channel* the same key
+    to the pings the channel transmitted in. FM channels are keyed ``<channel> FM``.
+    """
+    import numpy as np
+
+    from oceanstream.echodata.compute.sv import FM_SUFFIX, beam_group_kinds, channel_pings
+
+    targets, by_channel = {}, {}
+    for group, (encode, waveform) in beam_group_kinds(ed).items():
+        beam = ed[group]
+        pinged = channel_pings(ed, group) or {
+            str(c): np.ones(beam.sizes["ping_time"], dtype=bool) for c in beam["channel"].values}
+        for channel, pings in pinged.items():
+            key = f"{channel}{FM_SUFFIX}" if waveform == "FM" else channel
+            if key in targets:
+                raise ValueError(f"Channel {key} is in {targets[key][0]} and {group}; "
+                                 "convert the file with oceanstream-echopype 0.11.1a4 or later.")
+            if not pings.any():
+                continue
+            targets[key] = (group, encode, waveform)
+            by_channel[key] = pings
+    return targets, by_channel
 
 
 def _platform_transducer_depth(ed) -> float | None:
@@ -1734,11 +1872,44 @@ def _join_sv_parts(parts: list):
 
     import xarray as xr
 
+    # Waveform labels (--fm-channels include) are per channel, and not every part has
+    # every channel: collect them, and put them back on the joined channels.
+    labels = {}
+    for part in parts:
+        if "waveform_mode" in part.coords:
+            for i, channel in enumerate(part["channel"].values):
+                labels.setdefault(str(channel), tuple(part[c].values[i] for c in WAVEFORM_COORDS))
+    if labels:
+        parts = [part.drop_vars([c for c in WAVEFORM_COORDS if c in part.coords])
+                 for part in parts]
     ds_Sv = xr.concat(parts, dim="ping_time", join="outer", data_vars="minimal",
                       coords="minimal", compat="override", combine_attrs="override")
-    factors = {p["Sv"].attrs.get("range_bin_samples") for p in parts}
-    if len(factors) > 1:
-        logger.warning("  Groups were range-binned differently: %s", sorted(map(str, factors)))
+    # Variables along channel only (frequency_nominal, ...) come from the first part, which
+    # may lack channels of the others: fill them from every part.
+    for name in [v for v in ds_Sv.data_vars if ds_Sv[v].dims == ("channel",)]:
+        filled = ds_Sv[name]
+        for part in parts[1:]:
+            if name in part and part[name].dims == ("channel",):
+                filled = filled.combine_first(part[name])
+        ds_Sv[name] = filled.reindex(channel=ds_Sv["channel"]).assign_attrs(ds_Sv[name].attrs)
+    if labels:
+        nominal = ds_Sv["frequency_nominal"]
+        rows = [labels.get(str(ch), ("CW", float(nominal.sel(channel=ch)),
+                                     float(nominal.sel(channel=ch))))
+                for ch in ds_Sv["channel"].values]
+        ds_Sv = ds_Sv.assign_coords(
+            {c: ("channel", [row[i] for row in rows]) for i, c in enumerate(WAVEFORM_COORDS)})
+    # Each part's range_bin_samples covers its own channels.
+    merged: dict = {}
+    for part in parts:
+        for channel, factor in ast.literal_eval(part["Sv"].attrs.get("range_bin_samples", "{}")
+                                                or "{}").items():
+            merged.setdefault(channel, set()).add(factor)
+    differ = {c: sorted(f) for c, f in merged.items() if len(f) > 1}
+    if differ:
+        logger.warning("  Channels range-binned differently between groups: %s", differ)
+    if merged:
+        ds_Sv["Sv"].attrs["range_bin_samples"] = str({c: min(f) for c, f in merged.items()})
     dropped = Counter()
     for part in parts:
         dropped.update(ast.literal_eval(part["Sv"].attrs.get(PULSE_DROPPED_ATTR, "{}")))
@@ -2853,6 +3024,15 @@ def parse_args() -> PipelineConfig:
         help="EK80 encode mode; auto picks complex or power per group of files, and calibrates "
              "each channel from its own samples when one file holds both",
     )
+    parser.add_argument(
+        "--fm-channels",
+        default="skip",
+        choices=["skip", "include"],
+        help="EK80 files with FM (LFM) pings: skip leaves them out as category broadband; "
+             "include calibrates their FM channels too, as a channel named '<id> FM' with "
+             "band-averaged Sv, next to the files' CW channels. include needs --sv-per-file "
+             "and --sv-range-bin-m",
+    )
 
     # Depth
     parser.add_argument(
@@ -3216,6 +3396,17 @@ def parse_args() -> PipelineConfig:
     cfg.seabed_line = args.seabed_line
     cfg.seabed_min_range = args.seabed_min_range
     cfg.raw.sv_range_bin_m = args.sv_range_bin_m
+    cfg.raw.fm_channels = args.fm_channels
+    if cfg.raw.fm_channels == "include":
+        if not cfg.raw.sv_per_file:
+            parser.error("--fm-channels include needs --sv-per-file: files with and without FM "
+                         "pings have different beam groups, and echopype cannot combine them.")
+        if cfg.raw.sv_range_bin_m <= 0:
+            parser.error("--fm-channels include needs --sv-range-bin-m (e.g. 0.18): FM Sv is "
+                         "pulse-compressed at the full sample rate, about 16 times the samples of "
+                         "a CW channel.")
+        if cfg.raw.sonar_model != "EK80":
+            parser.error("--fm-channels include is for EK80 data.")
     if args.raw_cache_dir:
         cfg.raw.local_raw_dir = Path(args.raw_cache_dir)
     cfg.keep_raw = args.keep_raw

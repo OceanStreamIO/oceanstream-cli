@@ -120,7 +120,9 @@ def test_saildrone_and_sailbuoy_rows(csv_path: Path, tmp_path: Path) -> None:
     assert catalogue.platform_kind(sb) == "sailbuoy"
     assert catalogue.licence(sb)[0] == "CC0-1.0"
     assert catalogue.slug("SAILBUOY_ECHO_2022", sb) == "zenodo_sailbuoy_echo_2022"
-    assert '"BB"' in catalogue.run_config_toml("SAILBUOY_ECHO_2022", sb)
+    sb_toml = catalogue.run_config_toml("SAILBUOY_ECHO_2022", sb)
+    assert '"--fm-channels",\n  "include"' in sb_toml and '"broadband"' in sb_toml
+    assert '"--sv-per-file"' in sb_toml and '"BB"' not in sb_toml
     with pytest.raises(ValueError, match="letters, digits"):
         catalogue.write_metadata(tmp_path / "x", "Sailbuoy Echo 2022", sb)
 

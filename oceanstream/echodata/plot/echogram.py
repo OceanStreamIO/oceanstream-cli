@@ -894,10 +894,22 @@ def ensure_channel_labels(
             else:
                 fn_hz.append(np.nan)
     
+    # FM channels (--fm-channels include) show their band instead of the nominal frequency.
+    bands: list = [None] * len(orig_names)
+    if all(c in ds.coords for c in ("waveform_mode", "transmit_frequency_start",
+                                    "transmit_frequency_stop")):
+        for i, (mode, start, stop) in enumerate(zip(
+                ds["waveform_mode"].values, ds["transmit_frequency_start"].values,
+                ds["transmit_frequency_stop"].values)):
+            if str(mode) == "FM" and np.isfinite(start) and np.isfinite(stop):
+                bands[i] = (float(start), float(stop))
+
     # Build labels
     labels = []
-    for oname, hz in zip(orig_names, fn_hz):
-        if add_freq and not np.isnan(hz):
+    for oname, hz, band in zip(orig_names, fn_hz, bands):
+        if add_freq and band is not None:
+            labels.append(f"{oname} ({band[0] / 1e3:.0f}-{band[1] / 1e3:.0f} kHz)")
+        elif add_freq and not np.isnan(hz):
             labels.append(f"{oname} ({hz / 1e3:.0f} kHz)")
         else:
             labels.append(oname)

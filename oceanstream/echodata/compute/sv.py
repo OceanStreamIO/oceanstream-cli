@@ -160,20 +160,152 @@ def channel_pings(
     return {str(ch): pinged[i] for i, ch in enumerate(tt["channel"].values)}
 
 
+#: echopype's labels of the samples in each beam group (``Sonar/waveform_encode_descr``),
+#: as (encode_mode, waveform_mode).
+BEAM_KINDS: dict[str, tuple[str, str]] = {
+    "power": ("power", "CW"),
+    "complex_CW": ("complex", "CW"),
+    "complex_FM": ("complex", "FM"),
+}
+_FM_TRANSMIT_TYPES = {"LFM", "FMD"}
+_FM_BAND_VARS = ("transmit_frequency_start", "transmit_frequency_stop")
+
+
+def _is_fm(beam: "xr.Dataset") -> bool:
+    """True when *beam* (a group, or one channel of it) has LFM or FMD pings."""
+    import numpy as np
+
+    if "transmit_type" not in beam:
+        return False
+    types = {str(v) for v in np.unique(np.asarray(beam["transmit_type"].values))}
+    return bool(types & _FM_TRANSMIT_TYPES)
+
+
+def _group_paths(echodata: "EchoData") -> list[str]:
+    """``echodata.group_paths``, or the keys of a mapping standing in for an EchoData."""
+    paths = getattr(echodata, "group_paths", None)
+    if paths is None and hasattr(echodata, "keys"):
+        paths = echodata.keys()
+    return list(paths or [])
+
+
+def beam_groups(echodata: "EchoData") -> list[str]:
+    """The beam group paths that hold data, in order."""
+    return sorted(
+        (g for g in _group_paths(echodata)
+         if g.startswith("Sonar/Beam_group") and echodata[g] is not None),
+        key=lambda g: (len(g), g),
+    )
+
+
+def waveform_encode_labels(echodata: "EchoData") -> dict[str, str]:
+    """``Sonar/waveform_encode_descr`` by beam group path, or {} when the store has none."""
+    import numpy as np
+
+    if "Sonar" not in _group_paths(echodata) or echodata["Sonar"] is None:
+        return {}
+    sonar = echodata["Sonar"]
+    if "waveform_encode_descr" not in sonar:
+        return {}
+    descr = sonar["waveform_encode_descr"]
+    values = [str(v) for v in np.atleast_1d(descr.values)]
+    dim = descr.dims[0] if descr.dims else None
+    index = (np.atleast_1d(sonar[dim].values) if dim and dim in sonar.coords
+             else np.arange(1, len(values) + 1))
+    return {f"Sonar/Beam_group{int(i)}": v for i, v in zip(index, values, strict=False)}
+
+
+def beam_group_kinds(echodata: "EchoData") -> dict[str, tuple[str, str]]:
+    """Each beam group's ``(encode_mode, waveform_mode)``, keyed by group path.
+
+    echopype since upstream #1508 (``oceanstream-echopype`` 0.11.1a4) writes power,
+    complex CW and complex FM samples to separate beam groups and labels them in
+    ``Sonar/waveform_encode_descr``. Stores converted earlier carry no label: there a
+    group with ``backscatter_i`` is complex, and FM when any of its pings is LFM or FMD.
+    """
+    labels = waveform_encode_labels(echodata)
+    kinds = {}
+    for group in beam_groups(echodata):
+        if labels.get(group) in BEAM_KINDS:
+            kinds[group] = BEAM_KINDS[labels[group]]
+            continue
+        beam = echodata[group]
+        encode = "complex" if "backscatter_i" in beam else "power"
+        kinds[group] = (encode, "FM" if encode == "complex" and _is_fm(beam) else "CW")
+    return kinds
+
+
+#: Appended to an FM channel's name in Sv, so it sits next to the same transducer's CW channel.
+FM_SUFFIX = " FM"
+
+
+def band_centre(beam: "xr.Dataset", channel: str) -> float:
+    """The centre of an FM channel's transmitted band (Hz), its commonest over the pings."""
+    import numpy as np
+
+    ch = beam.sel(channel=channel)
+    centre = (np.asarray(ch["transmit_frequency_start"].values, dtype=float)
+              + np.asarray(ch["transmit_frequency_stop"].values, dtype=float)) / 2
+    centre = centre[np.isfinite(centre)]
+    if not centre.size:
+        return float(np.asarray(ch["frequency_nominal"].values).ravel()[0])
+    values, counts = np.unique(centre, return_counts=True)
+    return float(values[np.argmax(counts)])
+
+
+def channel_frequencies(echodata: "EchoData") -> list[float]:
+    """Nominal frequencies of the CW channels and band centres of the FM channels."""
+    import numpy as np
+
+    freqs: set[float] = set()
+    for group, (_, waveform) in beam_group_kinds(echodata).items():
+        beam = echodata[group]
+        if waveform == "FM":
+            freqs.update(band_centre(beam, ch) for ch in beam["channel"].values)
+        else:
+            freqs.update(float(f) for f in np.unique(beam["frequency_nominal"].values))
+    return sorted(freqs)
+
+
+def all_ping_times(echodata: "EchoData") -> "np.ndarray":
+    """Ping times over every beam group, sorted and unique."""
+    import numpy as np
+
+    times = [echodata[g]["ping_time"].values for g in beam_groups(echodata)
+             if "ping_time" in echodata[g].coords]
+    return np.unique(np.concatenate(times)) if times else np.array([], dtype="datetime64[ns]")
+
+
+def has_fm(echodata: "EchoData") -> bool:
+    """True when any beam group holds FM (LFM or FMD) pings."""
+    return any(waveform == "FM" for _, waveform in beam_group_kinds(echodata).values())
+
+
+def needs_reconversion(echodata: "EchoData") -> bool:
+    """True for an EK80 store converted before beam groups were labelled.
+
+    echopype since upstream #1508 calibrates EK80 data only through
+    ``Sonar/waveform_encode_descr`` and refuses a store without it.
+    """
+    return echodata.sonar_model in ("EK80", "ES80", "EA640") and not waveform_encode_labels(
+        echodata)
+
+
 def channel_encode_modes(echodata: EchoData) -> dict[str, str] | None:
-    """Each channel's encode mode when a file mixes complex and power/angle channels, else None.
+    """Each channel's encode mode when a file mixes complex and power/angle CW channels, else None.
 
     EK80 software can record WBT channels as complex samples and GPT channels as power/angle:
-    echopype puts the first in ``Sonar/Beam_group1`` and the second in ``Sonar/Beam_group2``,
-    and one ``compute_Sv`` call calibrates only one of the two groups.
+    echopype puts them in separate beam groups, and one ``compute_Sv`` call calibrates only
+    one of them. FM groups are left out: see :func:`beam_group_kinds`.
     """
-    if "Sonar/Beam_group2" not in echodata.group_paths:
+    cw = {group: encode for group, (encode, waveform) in beam_group_kinds(echodata).items()
+          if waveform == "CW"}
+    if set(cw.values()) != {"complex", "power"}:
         return None
-    complex_beam, power_beam = echodata["Sonar/Beam_group1"], echodata["Sonar/Beam_group2"]
-    if complex_beam is None or power_beam is None or "backscatter_i" not in complex_beam:
-        return None
-    return {**{str(ch): "complex" for ch in complex_beam["channel"].values},
-            **{str(ch): "power" for ch in power_beam["channel"].values}}
+    modes: dict[str, str] = {}
+    for group, encode in cw.items():
+        modes.update({str(ch): encode for ch in echodata[group]["channel"].values})
+    return modes
 
 
 def select_channel(
@@ -214,9 +346,11 @@ def commonest_pulse(beam: "xr.Dataset", channel: str, pings: "np.ndarray") -> "n
     import numpy as np
 
     ch = beam.sel(channel=channel)
-    settings = np.column_stack(
-        [ch["transmit_duration_nominal"].values, ch["sample_interval"].values]
-    )
+    columns = [ch["transmit_duration_nominal"].values, ch["sample_interval"].values]
+    if _is_fm(ch):
+        # An FM channel's band can change too, and one replica cannot cover two bands.
+        columns += [ch[name].values for name in _FM_BAND_VARS if name in ch]
+    settings = np.column_stack(columns)
     unique, counts = np.unique(settings[pings], axis=0, return_counts=True)
     if len(unique) < 2:
         return pings

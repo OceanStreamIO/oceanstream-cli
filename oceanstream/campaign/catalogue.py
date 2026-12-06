@@ -501,13 +501,21 @@ def run_config_toml(campaign_id: str, row: dict[str, str]) -> str:
     encode = "complex" if "complex" in sample and "power" not in sample else (
         "power" if "power" in sample and "complex" not in sample else "auto")
     pulse = row.get("pulse_mode", "").upper()
-    waveform = "BB" if pulse.startswith("FM") else "CW"
-    args = ["--expected-categories", "short_pulse", "--waveform-mode", waveform,
+    # FM channels are calibrated as their own "<id> FM" channel, file by file (beam groups
+    # differ between files with and without FM pings). Files with FM channels only are
+    # category broadband; files with CW channels too take the CW channels' category.
+    fm = pulse.startswith(("FM", "MIXED"))
+    category = "broadband" if pulse.startswith("FM") else "short_pulse"
+    if fm:
+        encode = "auto"
+    args = ["--expected-categories", category, "--waveform-mode", "CW",
             "--encode-mode", encode, "--sv-float32", "--sv-range-bin-m", "0.18",
             "--background-estimator", "quantile", "--seabed-mask", "--seabed-line", "edge",
             "--seabed-mask-offset", "5", "--mvbs-ping-time-bin", "60s", "--no-crosstalk",
             "--emit-denoise-diagnostics", "--skip-combined-echograms",
             "--skip-campaign-echograms", "--strict"]
+    if fm:
+        args += ["--fm-channels", "include", "--sv-per-file"]
     depth = depth_offset(row)
     if depth:
         args += ["--depth-offset", f"{depth:g}"]

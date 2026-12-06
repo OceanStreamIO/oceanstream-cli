@@ -286,6 +286,10 @@ class RawConversionConfig:
     # else power/angle, decided per group of files (a day can hold both), and per
     # channel when one file holds both.
     encode_mode: str = "complex"
+    # "skip": files with FM pings are category "broadband" and left out unless expected.
+    # "include": FM channels are calibrated too, as their own channel "<id> FM" (band-averaged
+    # Sv), next to the CW channels of the same files. Needs sv_per_file and sv_range_bin_m.
+    fm_channels: str = "skip"
 
     # Depth
     depth_offset: float = 1.9  # Saildrone transducer depth below waterline (metres)
