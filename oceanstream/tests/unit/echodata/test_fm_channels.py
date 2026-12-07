@@ -155,7 +155,27 @@ class TestCategory:
                             G3: _beam(GPT, GPT_FREQS, "power"),
                             "Sonar": _sonar(["complex_CW", "complex_FM", "power"])})
         assert pfr._detect_pulse_category(ed, "skip") == "broadband"
-        assert pfr._detect_pulse_category(ed, "include") == "long_pulse"
+        # every CW group counts: the GPTs' 200 kHz makes it short pulse
+        assert pfr._detect_pulse_category(ed, "include") == "short_pulse"
+
+    def test_complex_cw_beside_power(self):
+        """EX1903L2 2019-06-21 13:22: WBT 70 kHz complex CW at 2.048 ms, GPTs power."""
+        ed = _FakeEchoData({G1: _beam([WBT], [70000.0], "complex_CW", pulse=2.048e-3),
+                            G2: _beam(GPT, GPT_FREQS, "power"),
+                            "Sonar": _sonar(["complex_CW", "power"])})
+        assert pfr._detect_pulse_category(ed, "include") == "short_pulse"
+        assert pfr._detect_pulse_category(ed, "skip") == "long_pulse"  # as before
+        targets, by_channel = pfr._fm_targets(ed)
+        assert targets == {WBT: (G1, "complex", "CW"),
+                           **{c: (G2, "power", "CW") for c in GPT}}
+        assert set(by_channel) == set(targets)
+
+    def test_first_group_removed(self):
+        """The passive drop removed Beam_group1; the category reads the groups left."""
+        ed = _FakeEchoData({G2: _beam(GPT, GPT_FREQS, "power"),
+                            "Sonar": _sonar(["complex_CW", "power"])})
+        assert pfr._detect_pulse_category(ed, "include") == "short_pulse"
+        assert pfr._detect_pulse_category(ed, "skip") == "short_pulse"
 
     def test_cw_file_unchanged(self):
         ed = _FakeEchoData({G1: _beam(GPT, GPT_FREQS, "power"), "Sonar": _sonar(["power"])})

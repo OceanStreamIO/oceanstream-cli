@@ -610,6 +610,9 @@ def _detect_pulse_category(echodata, fm_channels: str = "skip") -> str:
 
     With *fm_channels* "include", a file with FM and CW channels takes the category of its
     CW channels, so it joins the day's CW files; a file with FM channels only is broadband.
+    It also reads every CW beam group, not only the first: EX1903L2 2019-06-21 13:22-21:01
+    has the WBT 70 kHz alone in a complex CW group at 2.048 ms, beside the GPTs' power group
+    at 1.024 ms, and its files would otherwise be long pulse apart from the rest of the day.
     """
     import numpy as np
 
@@ -618,17 +621,22 @@ def _detect_pulse_category(echodata, fm_channels: str = "skip") -> str:
     try:
         kinds = beam_group_kinds(echodata)
         cw = [group for group, (_, waveform) in kinds.items() if waveform == "CW"]
-        beam = echodata["Sonar/Beam_group1"]
+        groups = [next(iter(kinds))]  # the first group left after the passive drop
+        beam = echodata[groups[0]]
         if "transmit_type" in beam and np.isin(beam.transmit_type.values, ["LFM", "FMD"]).any():
             if fm_channels != "include" or not cw:
                 return "broadband"
-            beam = echodata[cw[0]]
+            groups = cw
         elif len(cw) < len(kinds) and fm_channels != "include":
             return "broadband"
-        td = beam.transmit_duration_nominal
-        first_ping = td.isel(ping_time=0).values.astype(float)
+        elif fm_channels == "include" and cw:
+            groups = cw
+        beams = [echodata[g] for g in groups]
+        first_ping = np.concatenate([
+            np.atleast_1d(b.transmit_duration_nominal.isel(ping_time=0).values.astype(float))
+            for b in beams])
         # If any channel has 200 kHz, it's short pulse
-        freqs = beam.frequency_nominal.values
+        freqs = np.concatenate([np.atleast_1d(b.frequency_nominal.values) for b in beams])
         has_200k = any(np.isclose(f, 200_000.0) for f in freqs)
         if has_200k:
             return "short_pulse"
@@ -1748,6 +1756,7 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
     targets = None
     if cfg.raw.sonar_model == "EK80":
         from oceanstream.echodata.compute.sv import (
+            beam_group_kinds,
             channel_encode_modes,
             channel_pings,
             fill_cw_frequencies,
@@ -1757,11 +1766,14 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
 
         compute_kwargs["waveform_mode"] = cfg.raw.waveform_mode
         compute_kwargs["encode_mode"] = encode_mode
-        if cfg.raw.fm_channels == "include" and has_fm(ed):
-            # Every channel of every beam group, each calibrated in its group's mode.
+        if cfg.raw.fm_channels == "include" and (has_fm(ed) or len(beam_group_kinds(ed)) > 1):
+            # Every channel of every beam group, each calibrated in its group's mode; also
+            # complex CW beside power (EX1903L2 2019-06-21), which works with CTD casts here.
             targets, by_channel = _fm_targets(ed)
-            encode_mode = _encode_mode_of(ed)
-            logger.info("  FM and CW channels: %s",
+            # The groups' kinds, e.g. "complex_FM+power" or "complex+power"
+            encode_mode = "+".join(sorted({f"{e}_FM" if w == "FM" else e
+                                           for _, e, w in targets.values()}))
+            logger.info("  Channels by beam group: %s",
                         {key: f"{e}/{w}" for key, (_, e, w) in targets.items()})
         else:
             by_channel = channel_pings(ed)
@@ -1850,7 +1862,9 @@ def _sv_for_echodata(ed_zarr_path: str, day_key: str, cfg: PipelineConfig,
 
 
 def _fm_targets(ed) -> tuple[dict, dict]:
-    """Every (beam group, channel) of an EchoData with FM pings: (targets, by_channel).
+    """Every (beam group, channel) of an EchoData with FM pings or several beam groups.
+
+    Returns (targets, by_channel).
 
     *targets* maps a key to (group, encode mode, waveform mode), *by_channel* the same key
     to the pings the channel transmitted in. FM channels are keyed ``<channel> FM``.
