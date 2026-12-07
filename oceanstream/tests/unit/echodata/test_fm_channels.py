@@ -70,6 +70,9 @@ class _FakeEchoData:
     def __setitem__(self, key, value):
         self._groups[key] = value
 
+    def __delitem__(self, key):
+        del self._groups[key]
+
 
 def _beam(channels, freqs, kind, pulse=1.024e-3, band=None, channel_mode=None):
     n = len(channels)
@@ -239,6 +242,21 @@ def test_passive_channel_in_a_later_group_is_dropped():
     ed, dropped = pfr._drop_passive_channels(ed)
     assert dropped == ["GPT 38"]
     assert ed[G2]["channel"].values.tolist() == ["GPT 18"]
+
+
+def test_group_holding_only_a_passive_channel_is_removed():
+    """EX1903L2 2019-06-20: a passive WBT 38 kHz alone in the complex CW group."""
+    wbt38 = _beam(["WBT 38"], [38000.0], "complex_CW", channel_mode=[1])
+    ed = _FakeEchoData({G1: _fm_beam(), G2: wbt38, G3: _beam(GPT, GPT_FREQS, "power"),
+                        "Sonar": _sonar(["complex_FM", "complex_CW", "power"]),
+                        "Environment": xr.Dataset({"sound_speed_indicative": 1500.0})})
+    ed, dropped = pfr._drop_passive_channels(ed)
+    assert dropped == ["WBT 38"]
+    assert G2 not in ed.group_paths
+    assert beam_group_kinds(ed) == {G1: ("complex", "FM"), G3: ("power", "CW")}
+    ed = pfr._crop_echodata_range(ed, 0.5)  # failed on the empty group before
+    assert ed[G3].sizes["range_sample"] == 3
+    assert pfr._detect_pulse_category(ed, "include") == "short_pulse"
 
 
 def test_echogram_label_shows_the_fm_band():

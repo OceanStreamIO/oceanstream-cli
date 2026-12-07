@@ -452,10 +452,12 @@ def convert_and_save_echodata(
         logger.warning("  No beam data in %s — skipping", file_name)
         return "unknown", "", file_name
 
+    from oceanstream.echodata.compute.sv import beam_groups
+
     echodata, passive = _drop_passive_channels(echodata)
     if passive:
         logger.info("  Passive channels left out: %s", ", ".join(passive))
-    if echodata.beam is None or not echodata.beam.sizes.get("channel", 0):
+    if not beam_groups(echodata):
         logger.warning("  Only passive channels in %s — skipping", file_name)
         return "unknown", "", file_name
 
@@ -493,10 +495,12 @@ def _drop_passive_channels(echodata):
     longest active channel (18 kHz, 1.5 km), and as ``range_sample`` is shared it made
     every channel's pings 14 times larger.
 
-    A channel passive on every ping of the file is dropped from every group; on a channel
-    passive on some pings only, those pings are blanked. ``range_sample`` is then cut after
-    the last sample a remaining channel recorded. Returns the EchoData and the names of the
-    channels dropped.
+    A channel passive on every ping of the file is dropped from every group, and a beam
+    group left without channels is removed (EX1903L2's first files hold a passive WBT
+    38 kHz alone in a complex CW group); ``Sonar`` keeps listing it, as echopype finds a
+    group by its position there. On a channel passive on some pings only, those pings are
+    blanked. ``range_sample`` is then cut after the last sample a remaining channel
+    recorded. Returns the EchoData and the names of the channels dropped.
     """
     import numpy as np
 
@@ -529,6 +533,10 @@ def _drop_passive_channels(echodata):
         if drop:
             echodata[group] = ds.drop_sel(channel=drop)
     for group in groups:
+        if not echodata[group].sizes.get("channel", 0):
+            _remove_group(echodata, group)
+    groups = beam_groups(echodata)
+    for group in groups:
         ds = echodata[group]
         if ds is None or "channel_mode" not in ds or "range_sample" not in ds.dims:
             continue
@@ -550,6 +558,16 @@ def _drop_passive_channels(echodata):
     return echodata, dropped
 
 
+def _remove_group(echodata, group: str) -> None:
+    """Delete *group* (e.g. ``Sonar/Beam_group2``) from the EchoData tree."""
+    tree = getattr(echodata, "_tree", None)
+    if tree is None:  # a stand-in mapping, as in the unit tests
+        del echodata[group]
+        return
+    parent, name = group.rsplit("/", 1)
+    del tree[parent][name]
+
+
 def _crop_echodata_range(echodata, max_range_m: float):
     """Drop range samples beyond *max_range_m* from every beam group.
 
@@ -565,7 +583,8 @@ def _crop_echodata_range(echodata, max_range_m: float):
     sound_speed = float(echodata["Environment"]["sound_speed_indicative"].values.flat[0])
     for group in beam_groups(echodata):
         beam = echodata[group]
-        if "range_sample" not in beam.dims or "sample_interval" not in beam:
+        if ("range_sample" not in beam.dims or "sample_interval" not in beam
+                or not beam.sizes.get("channel", 0)):
             continue
         sample_interval = beam["sample_interval"].min("ping_time")
         n_keep = np.ceil(max_range_m / (sample_interval * sound_speed / 2))
