@@ -114,6 +114,18 @@ def _open_zarr(fs, path: str):
     return xr.open_zarr(fs.get_mapper(path), consolidated=None, chunks=None, decode_timedelta=False)
 
 
+def _with_bands(
+    waveforms: set[tuple[float, str, Optional[float], Optional[float]]],
+) -> set[tuple[float, str, Optional[float], Optional[float]]]:
+    """Drop an FM entry without a band when another store gave that frequency's band.
+
+    The masked and MVBS stores keep the FM channel's name but not its
+    ``transmit_frequency_start``/``stop``, so the day's union would list it twice.
+    """
+    banded = {f for f, w, lo, hi in waveforms if w == "FM" and lo is not None and hi is not None}
+    return {t for t in waveforms if not (t[1] == "FM" and t[2] is None and t[0] in banded)}
+
+
 def _waveforms(ds: Any) -> set[tuple[float, str, Optional[float], Optional[float]]]:
     """(frequency, "CW" or "FM", band start, band stop) per channel of a store."""
     import numpy as np
@@ -345,6 +357,7 @@ def build_day_item(
         "oceanstream:georeferenced": geometry is not None,
         "created": _iso(datetime.now(timezone.utc)),
     }
+    waveforms = _with_bands(waveforms)
     if any(w == "FM" for _, w, _, _ in waveforms):
         # Only with an FM channel (--fm-channels include), so CW items stay as they were:
         # a transducer's CW and band-averaged FM channels share their nominal frequency.

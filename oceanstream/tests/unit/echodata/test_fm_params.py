@@ -204,6 +204,16 @@ def test_stac_waveforms():
     assert _waveform_summary([{"properties": {}}]) == {}
 
 
+def test_stac_waveforms_drop_fm_without_band():
+    """A masked or MVBS store keeps the FM channel's name but not its band."""
+    from oceanstream.stac.echodata import _with_bands
+
+    day = {(70000.0, "CW", None, None), (70000.0, "FM", None, None),
+           (70000.0, "FM", 45000.0, 90000.0), (38000.0, "FM", None, None)}
+    assert _with_bands(day) == {(70000.0, "CW", None, None), (70000.0, "FM", 45000.0, 90000.0),
+                                (38000.0, "FM", None, None)}
+
+
 def test_compare_on_shared_channels():
     from oceanstream.hpc.compare import _shared_channels
 
