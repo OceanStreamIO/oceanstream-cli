@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "oceanstream"
-version = "1.0.0rc3"
+version = "1.0.0rc4"
 description = "Process ship, USV and mooring data into GeoParquet, Zarr and STAC: tracks and sensors, echosounders, multibeam and ADCP."
 authors = ["Andrei Neacsu <andrei@oceanstream.io>"]
 license = "MIT"
@@ -88,7 +88,7 @@ seabirdscientific = ">=2.7,<2.7.9"
 # OceanStreamIO's echopype fork (branch oceanstream-integration, rebuilt on upstream main with its
 # CW/FM beam groups), published on PyPI under its own name. It installs the `echopype`
 # import package, so it replaces upstream echopype. It needs Python 3.12 or later.
-oceanstream-echopype = { version = "==0.11.1a4", python = ">=3.12", optional = true }
+oceanstream-echopype = { version = "==0.11.1a5", python = ">=3.12", optional = true }
 # The fork requires numpy 2.3, xarray 2026.1 and zarr 3. numpy stays on 2.3, as in
 # requirements-hpc.txt: 2.5 makes float() of a one-element array an error, and the
 # pipeline has not been checked for that.

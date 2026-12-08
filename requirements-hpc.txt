@@ -8,8 +8,8 @@
 # Regenerate: pip freeze in that image, drop the `oceanstream @ file://` line.
 #
 # Since 2026-12-06 two lines differ from the lab image: echopype comes from the
-# fork's oceanstream-integration branch (upstream main + fork fixes, EK80 FM support) and
-# numpy is 2.3.5, which that branch requires.
+# fork's oceanstream-integration branch at tag v0.11.1a5 (upstream main + fork fixes,
+# EK80 FM support) and numpy is 2.3.5, which that branch requires.
 adlfs==2026.8.0
 affine==3.0.1
 aiobotocore==2.26.0
@@ -123,7 +123,7 @@ numcodecs==0.14.1
 numpy==2.3.5
 numpy-groupies==0.11.3
 oauthlib==3.3.1
-oceanstream-echopype @ git+https://github.com/OceanStreamIO/echopype.git@052a931e679aeaa673122da4c7cf3be3d813e6df
+oceanstream-echopype @ git+https://github.com/OceanStreamIO/echopype.git@5ebf4369a203876470ff73851b53381963312ca5
 openpyxl==3.1.5
 opentelemetry-api==1.44.0
 orjson==3.12.0

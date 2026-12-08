@@ -1,8 +1,8 @@
 # OceanStream Skills Reference
 
-> **Package**: `oceanstream` 1.0.0rc3 | **Python**: 3.11–3.13 | **License**: MIT
+> **Package**: `oceanstream` 1.0.0rc4 | **Python**: 3.11–3.13 | **License**: MIT
 >
-> **Install**: `pip install "oceanstream==1.0.0rc3"`
+> **Install**: `pip install "oceanstream==1.0.0rc4"`
 >
 > Reference for AI agents using the OceanStream CLI and Python library in other projects. Checked against `main` at bb394fb.
 
@@ -29,20 +29,20 @@ OceanStream converts raw oceanographic sensor data into Hive-partitioned Parquet
 
 ## Installation
 
-Release candidates install only when named; without `==1.0.0rc3` pip installs 0.1.1 (January 2026), which lacks most of what this file describes.
+Release candidates install only when named; without `==1.0.0rc4` pip installs 0.1.1 (January 2026), which lacks most of what this file describes.
 
 ```bash
-pip install "oceanstream==1.0.0rc3"
+pip install "oceanstream==1.0.0rc4"
 
 # With extras
-pip install "oceanstream[echodata,echodata-viz]==1.0.0rc3"
+pip install "oceanstream[echodata,echodata-viz]==1.0.0rc4"
 
 # Unreleased code from GitHub
 pip install "oceanstream @ git+https://github.com/OceanStreamIO/oceanstream-cli.git"
 
 # Verify
 oceanstream --help
-python -c "import oceanstream; print(oceanstream.__version__)"   # 1.0.0rc3
+python -c "import oceanstream; print(oceanstream.__version__)"   # 1.0.0rc4
 ```
 
 A plain install covers `process geotrack`, the Python `convert`, and NMEA and CTD inputs: geopandas, shapely, pynmea2 and seabirdscientific (2.7.0 to 2.7.8) are core dependencies.
@@ -817,9 +817,9 @@ print(f"Sensors: {[s['name'] for s in collection['summaries'].get('instruments',
 
 **`ArrowNotImplementedError: Function 'greater_equal' has no kernel matching input types (string, ...)`**: partition values are strings; filter with `==` or `in` on values like `lat_20_22`.
 
-**`ModuleNotFoundError: No module named 'geopandas'`**: the installed oceanstream predates 1.0.0rc1, where geopandas became a core dependency. Run `pip install "oceanstream==1.0.0rc3"`.
+**`ModuleNotFoundError: No module named 'geopandas'`**: the installed oceanstream predates 1.0.0rc1, where geopandas became a core dependency. Run `pip install "oceanstream==1.0.0rc4"`.
 
-**Echodata dependency error**: `pip install "oceanstream[echodata]==1.0.0rc3"` installs `oceanstream-echopype`, the OceanStreamIO fork of echopype. Run `pip uninstall echopype` first if upstream echopype is installed: both provide the `echopype` module. Check with `python -c "from oceanstream.echodata import EchodataProcessor"`.
+**Echodata dependency error**: `pip install "oceanstream[echodata]==1.0.0rc4"` installs `oceanstream-echopype`, the OceanStreamIO fork of echopype. Run `pip uninstall echopype` first if upstream echopype is installed: both provide the `echopype` module. Check with `python -c "from oceanstream.echodata import EchodataProcessor"`.
 
 ### Debug Mode
 
@@ -835,7 +835,7 @@ cat ~/.oceanstream/campaigns/TPOS_2023/campaign.json
 
 | Task | Command/Code |
 |------|--------------|
-| Install | `pip install "oceanstream==1.0.0rc3"` |
+| Install | `pip install "oceanstream==1.0.0rc4"` |
 | Convert CSV → Parquet | `oceanstream process geotrack convert --input-source ./data --output-dir ./out --campaign-id ID --provider noaa_pmel --yes` |
 | Dry run analysis | `oceanstream process geotrack convert --dry-run --input-source ./data --provider noaa_pmel -v` |
 | Tiles from output | `oceanstream process geotrack tiles --geoparquet-dir ./out/ID` |
@@ -848,4 +848,4 @@ cat ~/.oceanstream/campaigns/TPOS_2023/campaign.json
 
 ---
 
-*OceanStream 1.0.0rc3 | [Source](https://github.com/OceanStreamIO/oceanstream-cli) | [Website](https://oceanstream.io)*
+*OceanStream 1.0.0rc4 | [Source](https://github.com/OceanStreamIO/oceanstream-cli) | [Website](https://oceanstream.io)*

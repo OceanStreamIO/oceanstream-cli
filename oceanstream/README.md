@@ -18,7 +18,7 @@ pip install oceanstream
 pip install "oceanstream[echodata,echodata-viz]"
 ```
 
-Release candidates install only when named, for example `pip install "oceanstream==1.0.0rc3"`.
+Release candidates install only when named, for example `pip install "oceanstream==1.0.0rc4"`.
 
 | Extra | Installs | Needed for |
 |-------|----------|------------|

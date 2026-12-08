@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.0rc4 (2026-12-08)
+
+EK80 FM channels, and the echopype fork rebuilt on upstream echopype. Install it by naming the version: `pip install "oceanstream==1.0.0rc4"`.
+
+### Installation
+
+- The `echodata` extra installs oceanstream-echopype 0.11.1a5, the fork's `oceanstream-integration` branch rebuilt on upstream echopype main in December 2026, which writes power, complex CW and complex FM samples into separate beam groups. It needs Python 3.12 or later, numpy 2.3, xarray 2026.1 and zarr 3; on Python 3.11 the extra installs without it. 1.0.0rc3 installed 0.11.1a3.
+- pandas is held below 3: the pipeline has not been checked against pandas 3's copy-on-write and string dtype. 1.0.0rc3 accepted any pandas from 2.1.
+
+### Echosounders (`process echodata`)
+
+- Sv of EK80 WBT channels recorded as power is higher than with 1.0.0rc3. echopype now calibrates them with the effective pulse duration computed from the transmit signal (upstream echopype #1621), as it always did for complex samples; 0.11.1a3 used the nominal duration. The step is constant per channel, 10·log10(nominal / effective): about +4.1 dB where the ramp slope is 0.5, +0.9 dB at 0.10 and +0.4 to +0.5 dB at the usual small slopes. Complex channels move by +0.003 dB, and a power beam group holding GPT and WBT channels together keeps the nominal duration. Fixed dB levels in presets and in seabed detection (`background_noise_max`, the −40 and −25 dB seabed levels, the −10 dB clip) now meet a higher Sv on those channels, so denoising keeps more cells there.
+- New, opt-in: FM channels. With `--fm-channels include`, `--sv-per-file` and a range bin (`--sv-range-bin-m`), the batch pipeline (`scripts/batch_processing/process_from_raw.py`, which `oceanstream hpc` runs) computes band-averaged Sv for the FM pings of EK80 files as a separate channel named `<channel> FM`, with `waveform_mode` and `transmit_frequency_start`/`transmit_frequency_stop` coordinates. The default, `skip`, leaves FM pings out as before. Presets can give FM channels their own `[echodata.denoise.frequency_params.<Hz>.FM]` and `[echodata.integration.<Hz>.FM]` tables; FM channels without them use the CW tables, and presets without them keep their hash. Echograms label the sweep, NASC GeoParquet rows carry `frequency_nominal` and `waveform_mode`, STAC day Items list `oceanstream:waveforms`, and `hpc compare --shared-channels` compares a run with FM channels against one without. `campaign create --from-catalogue` sets the flags for cruises the catalogue lists with FM pulses. See [docs/fm-channels.md](https://github.com/OceanStreamIO/oceanstream-cli/blob/main/docs/fm-channels.md).
+- Joining per-file Sv no longer sorts and deduplicates the whole day when the files are in time order: each file only loses the ping it repeats from the one before. In 1.0.0rc3 a day of 160 FM files became a 3-million-task write.
+- Joining per-file Sv takes the variables along `channel` alone, such as `frequency_nominal`, from every file. 1.0.0rc3 took them from the first file, so a channel missing from it lost them.
+- NASC is computed one channel at a time, with the same results. For five channels of a 61,000-ping day, echopype's float64 intermediates passed 96 GiB.
+- A beam group left empty by dropping passive channels is removed before the range crop, which failed on it. EX1903L2's first files hold a passive WBT 38 kHz alone in a complex group.
+- CTD casts files are read one at a time. A day's pulse categories compute Sv in threads, and two HDF5 opens at once crashed the process on MareNostrum 5.
+
+### Campaigns and STAC
+
+- A campaign Collection links the Collections one folder below it, such as its ancillary data, as children on every rebuild.
+- `metadata-overrides.json` in a campaign folder corrects catalogue fields (`catalogue`) and adds to the STAC Collection and ingest files (`stac`, `ingest`) whenever `campaign metadata` rewrites them.
+- STAC day Items carry the Sv stores' note on sound speed and absorption as `processing:lineage`. A CTD file's note gives its title, its source and how many of its casts lie among the pings.
+
+### Slurm clusters (`oceanstream hpc`)
+
+- `publish-stac --no-items` rewrites only the Collection.
+- `hpc-run.toml` takes `pipeline.ctd_file` and `pipeline.preset_file`, which are copied to the cluster, and `job.days_per_job`, which splits a node-mode cruise into several jobs. A globe casts file given as `--ctd-file` is named as the globe in the Sv note.
+- Products are pushed to S3 as tar streams. 1.0.0rc3 opened an SSH channel per file, which moved TPOS 2023's full-resolution stores (about 4,800 files a day) at 6 MB/s.
+- A transfer no longer fails when a file disappears while a folder is listed, as day markers do when the next job adds and removes them.
+- A job counts as finished only when `sacct` gives a final state. While the login node cannot be reached or Slurm cannot say, the driver keeps waiting; 1.0.0rc3 could take the job as finished and free its raw files.
+
 ## 1.0.0rc3 (2026-12-02)
 
 Fixes to 1.0.0rc2. Install it by naming the version: `pip install "oceanstream==1.0.0rc3"`. The `echodata` extra still installs oceanstream-echopype 0.11.1a3.
