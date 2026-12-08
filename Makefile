@@ -1,4 +1,4 @@
-SHELL := /bin/zsh
+SHELL := $(or $(wildcard /bin/zsh),/bin/bash)
 
 # Environment
 export PYTHONUTF8 := 1
@@ -18,7 +18,7 @@ TEST_RAW_DIR := oceanstream/tests/data/raw_data
 DEFAULT_RAW_DIR := raw_data
 OUT_DIR := out/geoparquet
 
-.PHONY: help venv install run-cli-sample run-cli-sample-py dry-run schema list-columns test test-unit test-integration test-slow coverage coverage-html coverage-xml coverage-check coverage-clean clean docs-serve docs-build docs-clean docs-install docs-version-deploy docs-version-list docs-version-delete docs-version-serve build publish publish-test
+.PHONY: help venv install run-cli-sample run-cli-sample-py dry-run schema list-columns test test-unit test-integration test-slow coverage coverage-html coverage-xml coverage-check coverage-clean clean docs-serve docs-build docs-clean docs-install docs-version-deploy docs-version-list docs-version-delete docs-version-serve build publish publish-test release-status release-prepare release-publish
 
 help:
 	@echo "Available targets:"
@@ -44,6 +44,11 @@ help:
 	@echo "  build               - Build sdist and wheel packages in dist/"
 	@echo "  publish             - Upload packages to PyPI (requires auth)"
 	@echo "  publish-test        - Upload packages to TestPyPI (requires auth)"
+	@echo ""
+	@echo "Release targets (scripts/release.py; each asks for what it needs, defaults in brackets):"
+	@echo "  release-status      - Tag, PyPI, echopype pin and GHCR image state; what to run next"
+	@echo "  release-prepare     - New version: version strings, echopype pin, CHANGELOG, commit and tag (local)"
+	@echo "  release-publish     - Build from the tag, push main and the tag, upload to PyPI"
 	@echo ""
 	@echo "Documentation targets:"
 	@echo "  docs-install        - Install documentation build dependencies"
@@ -246,3 +251,13 @@ publish-test: build
 	@echo "[make] Uploading to TestPyPI..."
 	@$(PYTHON) -m twine upload --repository testpypi dist/*
 	@echo "[make] Published to TestPyPI."
+
+# Release targets. scripts/release.py is the same file in the echopype fork; keep them identical.
+release-status:
+	@python3 scripts/release.py status
+
+release-prepare:
+	@python3 scripts/release.py prepare
+
+release-publish:
+	@python3 scripts/release.py publish
