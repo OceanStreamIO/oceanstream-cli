@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0 (2026-12-15)
+
+- public release
+
 ## 1.0.0rc4 (2026-12-08)
 
 EK80 FM channels, and the echopype fork rebuilt on upstream echopype. Install it by naming the version: `pip install "oceanstream==1.0.0rc4"`.
