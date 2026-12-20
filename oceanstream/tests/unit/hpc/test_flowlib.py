@@ -96,7 +96,7 @@ def test_pipeline_args_caller_flags_come_last():
 
 
 BSC_QUOTA = (
-    "\x1b[1m\x1b[38;5;117m Printing quota for group ehpc812:\x1b[22m\x1b[0m\n\n"
+    "\x1b[1m\x1b[38;5;117m Printing quota for group myaccount:\x1b[22m\x1b[0m\n\n"
     "\x1b[1;30m\x1b[47m    Filesystem   Type          Usage          Quota          Limit\x1b[0m\n"
     "\x1b[38;5;252m\x1b[48;5;235m     gpfs_home    USR        5.05 MB       80.00 GB       84.00 GB\x1b[0m\n"
     "\x1b[38;5;252m\x1b[48;5;235m gpfs_projects    GRP        8.54 GB     1000.00 GB        1.03 TB\x1b[0m\n"
