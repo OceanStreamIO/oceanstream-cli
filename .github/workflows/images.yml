@@ -14,6 +14,7 @@ on:
       - requirements-hpc.txt
       - docker/Dockerfile.echodata
       - docker/Dockerfile.hpc-submitter
+      - docker/Dockerfile.ingest
       - .github/workflows/images.yml
   workflow_dispatch:
 
@@ -36,6 +37,10 @@ jobs:
           # Prefect worker that drives the cluster over SSH (oceanstream.hpc.flows).
           - image: hpc-submitter
             dockerfile: docker/Dockerfile.hpc-submitter
+          # `oceanstream ingest run`: the Jobs the OceanStream runner starts. Public, so
+          # organisations' namespaces pull it without a pull secret.
+          - image: ingest
+            dockerfile: docker/Dockerfile.ingest
     steps:
       - uses: actions/checkout@v4
       - id: image
@@ -54,6 +59,8 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
+          build-args: |
+            REVISION=${{ github.sha }}
           push: true
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}

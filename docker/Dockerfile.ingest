@@ -1,0 +1,140 @@
+# =============================================================================
+# oceanstream-ingest: one image for every `oceanstream ingest run` Job
+# =============================================================================
+# Processes raw data held in an organisation's bucket: echosounder (the batch
+# pipeline under scripts/batch_processing), track and underway data, Teledyne
+# RDI ADCP and Kongsberg multibeam, then writes the campaign's STAC. The
+# OceanStream runner starts it as a Kubernetes Job:
+#   oceanstream ingest run --spec /spec/spec.json --work-dir /work
+#
+# Built and published by .github/workflows/images.yml on every push to main as
+#   ghcr.io/oceanstreamio/oceanstream-cli/ingest:sha-<commit>
+# The package must be public: organisations' namespaces pull it without a
+# pull secret.
+# Locally: docker build -f docker/Dockerfile.ingest .
+# =============================================================================
+
+ARG PYTHON_VERSION=3.12
+
+# -----------------------------------------------------------------------------
+# Stage 1: tippecanoe and the pmtiles CLI, for the track tiles
+# -----------------------------------------------------------------------------
+FROM debian:bookworm-slim AS tools
+ARG TIPPECANOE_VERSION=2.79.0
+ARG PMTILES_VERSION=1.31.2
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl libsqlite3-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/felt/tippecanoe/archive/refs/tags/${TIPPECANOE_VERSION}.tar.gz" \
+        | tar -xz -C /tmp \
+    && make -C "/tmp/tippecanoe-${TIPPECANOE_VERSION}" -j"$(nproc)" \
+    && make -C "/tmp/tippecanoe-${TIPPECANOE_VERSION}" install PREFIX=/opt/tools
+RUN curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz" \
+        | tar -xz -C /opt/tools/bin pmtiles
+
+# -----------------------------------------------------------------------------
+# Stage 2: the virtualenv
+# -----------------------------------------------------------------------------
+# Pinned to bookworm, like Dockerfile.echodata: the runtime stage needs the
+# same GDAL runtime library the builder linked against.
+FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        git \
+        libgdal-dev \
+        libgeos-dev \
+        libproj-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+RUN pip install --no-cache-dir --upgrade pip wheel
+
+WORKDIR /src
+
+# Resolve the dependencies against a package skeleton first, so a source edit
+# only re-runs the --no-deps install below.
+COPY pyproject.toml ./
+COPY oceanstream/README.md ./oceanstream/README.md
+
+# The trailing names are what the batch scripts import beyond the echodata
+# extra (as in Dockerfile.echodata) and what the multibeam readers need.
+# themachinethatgoesping goes in with --no-deps: its own dependencies include
+# PySide6 and other Qt viewers, about 1.7 GB the readers never use
+# (docs/multibeam.md).
+RUN touch oceanstream/__init__.py \
+    && pip install --no-cache-dir ".[echodata,adcp,ingest]" \
+        cartopy \
+        cmocean \
+        matplotlib \
+        rasterio \
+        pyproj \
+        geopandas \
+        scipy \
+        pillow \
+        tqdm \
+        pmtiles \
+        psycopg2-binary \
+        azure-storage-file-share \
+        python-dotenv \
+    && pip install --no-cache-dir --no-deps \
+        themachinethatgoesping==0.37.1 nanobind-backend pytimeparse2
+
+COPY oceanstream/ ./oceanstream/
+RUN pip install --no-cache-dir --no-deps --force-reinstall .
+
+# -----------------------------------------------------------------------------
+# Stage 3: runtime
+# -----------------------------------------------------------------------------
+FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
+
+LABEL org.opencontainers.image.title="oceanstream-ingest"
+LABEL org.opencontainers.image.description="oceanstream ingest: process an organisation's raw data into products and STAC"
+LABEL org.opencontainers.image.source="https://github.com/OceanStreamIO/oceanstream-cli"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgdal32 \
+        libgeos-c1v5 \
+        libproj25 \
+        libsqlite3-0 \
+        zlib1g \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# uid/gid 1000, as in the other images: Jobs mount their scratch with that fsGroup.
+RUN groupadd -g 1000 oceanstream \
+    && useradd -u 1000 -g 1000 -m -d /home/oceanstream -s /usr/sbin/nologin oceanstream
+
+COPY --from=tools /opt/tools/bin/ /usr/local/bin/
+COPY --from=builder /opt/venv /opt/venv
+# The echosounder pipeline runs from a checkout layout: OCEANSTREAM_CODE_DIR
+# points `oceanstream ingest run` at scripts/batch_processing/process_from_raw.py.
+COPY scripts/ /opt/oceanstream-cli/scripts/
+
+ARG REVISION=""
+RUN printf '%s\n' "${REVISION}" > /opt/oceanstream-cli/.revision
+
+# MPLBACKEND: without Agg, matplotlib picks a GUI backend and dies on import.
+# MPLCONFIGDIR/XDG_CACHE_HOME default under $HOME; /tmp is always writable.
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/oceanstream \
+    OCEANSTREAM_CODE_DIR=/opt/oceanstream-cli \
+    OCEANSTREAM_REVISION=${REVISION} \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    XDG_CACHE_HOME=/tmp/cache
+
+RUN tippecanoe --version \
+    && pmtiles version \
+    && python -c "import boto3, dolfyn, rasterio, themachinethatgoesping, echopype" \
+    && oceanstream ingest --help > /dev/null
+
+WORKDIR /work
+USER oceanstream
+
+ENTRYPOINT ["oceanstream"]
+CMD ["ingest", "--help"]
