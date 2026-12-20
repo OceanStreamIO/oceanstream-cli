@@ -105,6 +105,14 @@ ENV PATH="/opt/venv/bin:$PATH" \
     MPLCONFIGDIR=/tmp/matplotlib \
     XDG_CACHE_HOME=/tmp/cache
 
+# Writes a string to Zarr, reads it back and encodes it the way echopype saves a day: xarray
+# 2026.9 and later read it as StringDType, which echopype refuses (pyproject.toml).
+RUN python -c "import tempfile, numpy as np, xarray as xr; \
+from echopype.utils.coding import COMPRESSION_SETTINGS, set_storage_encodings; \
+p = tempfile.mkdtemp() + '/t.zarr'; \
+xr.Dataset({'s': ('n', np.array(['a', 'bb'], dtype=object))}).to_zarr(p); \
+set_storage_encodings(xr.open_zarr(p), COMPRESSION_SETTINGS['zarr'], 'zarr')"
+
 WORKDIR /opt/oceanstream/scripts/batch_processing
 USER oceanstream
 
