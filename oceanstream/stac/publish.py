@@ -41,14 +41,19 @@ GENERATED_RELS = {"item", "child", "self", "root"}
 
 
 def storage_options(url: str, endpoint: str = "") -> dict[str, Any]:
-    """fsspec options for *url*: the S3 endpoint for ``s3://`` URLs."""
+    """fsspec options for *url*: the S3 endpoint for ``s3://`` URLs, and the addressing style
+    from ``OCEANSTREAM_S3_ADDRESSING_STYLE`` ("path" for an EDITO MinIO bucket)."""
     if not url.startswith("s3://"):
         return {}
     ep = (endpoint or os.environ.get("OCEANSTREAM_S3_ENDPOINT") or os.environ.get("AWS_S3_ENDPOINT")
           or os.environ.get("S3_ENDPOINT_URL") or "")
     if ep and not ep.startswith(("http://", "https://")):
         ep = f"https://{ep}"
-    return {"endpoint_url": ep} if ep else {}
+    out: dict[str, Any] = {"endpoint_url": ep} if ep else {}
+    style = os.environ.get("OCEANSTREAM_S3_ADDRESSING_STYLE", "").strip()
+    if style in ("path", "virtual"):
+        out["config_kwargs"] = {"s3": {"addressing_style": style}}
+    return out
 
 
 def export_nasc(fs: Any, root: str, day: str, cruise_id: str) -> bool:

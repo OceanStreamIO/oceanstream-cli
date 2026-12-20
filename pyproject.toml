@@ -144,6 +144,8 @@ rasterio = { version = ">=1.3", optional = true }
 pyproj = { version = ">=3.6", optional = true }
 # HTTP downloads: seabed bathymetry lookups and the raw-data mirrors in oceanstream/sources.
 requests = { version = ">=2.31", optional = true }
+# `oceanstream ingest`: reads and writes an organisation's bucket.
+boto3 = { version = ">=1.34", optional = true }
 
 [tool.poetry.extras]
 # Processing module extras. Track and sensor processing (`process geotrack`) needs none:
@@ -162,6 +164,9 @@ echodata-viz = ["matplotlib", "hvplot", "datashader", "holoviews", "panel", "bok
 
 multibeam = ["themachinethatgoesping", "numpy", "scipy", "rasterio", "pyproj", "matplotlib", "pmtiles"]
 adcp = ["dolfyn", "scipy", "setuptools", "xarray"]
+# `oceanstream ingest` (Kubernetes Jobs on an organisation's bucket); add the extras of the
+# data it processes.
+ingest = ["boto3"]
 
 # Convenience extras
 all = [
@@ -170,7 +175,7 @@ all = [
     "copernicusmarine", "gsw", "matplotlib", "hvplot", "datashader",
     "holoviews", "panel", "bokeh", "haversine", "erddapy",
     "dolfyn", "scipy", "setuptools",
-    "rasterio", "pyproj", "requests",
+    "rasterio", "pyproj", "requests", "boto3",
 ]
 
 [tool.poetry.group.dev.dependencies]

@@ -116,6 +116,10 @@ def _build_storage_options(
         opts["key"] = key
     if secret:
         opts["secret"] = secret
+    # "path" for an EDITO MinIO bucket; unset keeps botocore's default.
+    style = os.environ.get("OCEANSTREAM_S3_ADDRESSING_STYLE", "").strip()
+    if style in ("path", "virtual"):
+        opts["config_kwargs"] = {"s3": {"addressing_style": style}}
     return opts
 
 

@@ -62,10 +62,12 @@ if typer:
 
     from .campaign.cli import register as register_campaign_commands
     from .hpc.cli import app as hpc_app
+    from .ingest.cli import app as ingest_app
 
     register_campaign_commands(campaign_app)
 
     app.add_typer(hpc_app, name="hpc")
+    app.add_typer(ingest_app, name="ingest")
     
     @app.command("providers")
     def providers_command() -> None:
