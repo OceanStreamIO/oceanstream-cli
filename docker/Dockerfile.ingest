@@ -128,9 +128,11 @@ ENV PATH="/opt/venv/bin:$PATH" \
     MPLCONFIGDIR=/tmp/matplotlib \
     XDG_CACHE_HOME=/tmp/cache
 
+# dolfyn is imported through the CLI's RDI reader, as the Jobs do: its last release (1.3.0)
+# uses names numpy 2 removed, which oceanstream/adcp/_compat.py restores before the import.
 RUN tippecanoe --version \
     && pmtiles version \
-    && python -c "import boto3, dolfyn, rasterio, themachinethatgoesping, echopype" \
+    && python -c "import boto3, rasterio, themachinethatgoesping, echopype, oceanstream.adcp.rdi_reader" \
     && oceanstream ingest --help > /dev/null
 
 WORKDIR /work
