@@ -18,6 +18,7 @@ from oceanstream.stac import products
 from .conftest import BUCKET, EK80, RDI, ROOT, FakeS3, make_spec
 
 SOUNDINGS = 10
+CITE = {"rel": "cite-as", "href": "https://doi.org/10.1/x"}
 DEPTH_CELLS = 4
 
 
@@ -342,7 +343,15 @@ def test_geotrack_writes_licensed_stac_next_to_the_other_data(
         )
 
     monkeypatch.setattr("oceanstream.geotrack.processor.convert", convert)
-    manifest = ingest_run.run(make_spec("geotrack", {"provider": "generic"}), tmp_path, s3=s3)
+    manifest = ingest_run.run(
+        make_spec(
+            "geotrack",
+            {"provider": "generic"},
+            stac={"title": "Campaign one", "license": "CC-BY-4.0", "links": [CITE]},
+        ),
+        tmp_path,
+        s3=s3,
+    )
 
     assert manifest["status"] == "succeeded", manifest["error"]
     assert seen["semantic"] == (True, True) and seen["force_reprocess"] is True
@@ -369,6 +378,9 @@ def test_geotrack_writes_licensed_stac_next_to_the_other_data(
         "../../../collection.json",
     ) in links
     assert not any(rel in ("items", "self") for rel, _ in links)
+    assert ("cite-as", CITE["href"]) in links
+    root_links = _json(s3, f"{ROOT}/collection.json")["links"]
+    assert CITE in root_links
     root = _json(s3, f"{ROOT}/collection.json")
     assert [ln["href"] for ln in root["links"] if ln["rel"] == "child"] == [
         "./products/geotrack/stac/collection.json",
@@ -437,8 +449,9 @@ def test_the_campaign_collection_spans_its_children() -> None:
                 child([-1, 0, 0.5, 2], "2026-05-01T00:00:00Z", "2026-05-02T00:00:00Z"),
             ),
         ],
-        metadata={"title": "Campaign", "license": "CC0-1.0"},
+        metadata={"title": "Campaign", "license": "CC0-1.0", "links": [CITE]},
     )
+    assert [ln["rel"] for ln in root["links"]] == ["child", "child", "cite-as"]
     assert root["extent"]["spatial"]["bbox"] == [[-1, 0, 1, 2]]
     assert root["extent"]["temporal"]["interval"] == [
         ["2026-05-01T00:00:00Z", "2026-05-03T00:00:00Z"]

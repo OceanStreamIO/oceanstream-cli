@@ -138,18 +138,20 @@ def _geotrack_settings(work: Path) -> Iterator[None]:
 
 def finish_geotrack_collection(path: Path, spec: IngestSpec) -> None:
     """Give the module's Collection the campaign's id, title and licence, and item links."""
+    from oceanstream.stac import products  # noqa: PLC0415
+
     data = json.loads(path.read_text())
     meta = spec.stac.metadata()
     meta["title"] = f"{spec.stac.title or spec.campaign_id}: track and underway data"
     meta.pop("description", None)  # the module describes the measurements; keep that
-    data.update({"id": f"{spec.campaign_id}-geotrack", **meta})
     links = [ln for ln in data.get("links", []) if ln.get("rel") not in ("items", "item", "self")]
     links += [
         {"rel": "item", "href": f"./items/{p.name}", "type": "application/geo+json"}
         for p in sorted((path.parent / "items").glob("*.json"))
     ]
     data["links"] = links
-    path.write_text(json.dumps(data, indent=1) + "\n")
+    data["id"] = f"{spec.campaign_id}-geotrack"
+    path.write_text(json.dumps(products.with_metadata(data, meta), indent=1) + "\n")
 
 
 def run_geotrack(ctx: Context) -> None:

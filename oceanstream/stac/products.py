@@ -57,6 +57,16 @@ def _union_bbox(bboxes: list[list[float] | None]) -> list[float] | None:
     ]
 
 
+def with_metadata(coll: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Set the campaign's descriptive fields on *coll*. Its links (licence, DOI) are added to
+    the Collection's own, not put in their place."""
+    meta = dict(metadata or {})
+    extra = [ln for ln in meta.pop("links", []) if ln not in coll.get("links", [])]
+    coll.update(meta)
+    coll["links"] = [*coll.get("links", []), *extra]
+    return coll
+
+
 def _item(  # noqa: PLR0913, PLR0917
     item_id: str,
     bbox: list[float] | None,
@@ -130,8 +140,7 @@ def collection(  # noqa: PLR0913
             for i in items
         ],
     }
-    out.update(metadata or {})
-    return out
+    return with_metadata(out, metadata)
 
 
 # ── ADCP ──────────────────────────────────────────────────────────────────────
@@ -381,8 +390,8 @@ def campaign_collection(
             }
             for t, href, child in children
         ],
-        **meta,
     }
+    with_metadata(out, meta)
     if public_base:
         base = public_base.rstrip("/")
         out["links"] += [

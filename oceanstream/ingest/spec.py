@@ -111,6 +111,8 @@ class StacSpec(BaseModel):
     license: str = "proprietary"
     keywords: list[str] = Field(default_factory=list)
     providers: list[dict[str, Any]] = Field(default_factory=list)
+    # Links that go with the licence: its terms (rel "license") and the DOI to cite ("cite-as").
+    links: list[dict[str, Any]] = Field(default_factory=list)
     # Set once the campaign is published: the public URL of the campaign prefix. Empty while
     # it is private, and links stay relative.
     public_base: str = ""
@@ -126,6 +128,8 @@ class StacSpec(BaseModel):
             out["keywords"] = self.keywords
         if self.providers:
             out["providers"] = self.providers
+        if self.links:
+            out["links"] = [dict(link) for link in self.links]
         return out
 
 
