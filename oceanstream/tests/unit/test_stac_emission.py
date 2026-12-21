@@ -79,10 +79,21 @@ def test_stac_collection_and_item_emission(tmp_path: Path):
     assert href.startswith(".."), f"Unexpected asset href: {href}"
     assert (item_path.parent / href).resolve().is_file(), f"Asset href does not resolve: {href}"
 
-    # Optional temporal properties
-    props = item.get("properties", {})
-    if "start_datetime" in props and "end_datetime" in props:
-        assert props["start_datetime"] <= props["end_datetime"]
+    # STAC requires a datetime, null when the Item gives a start and an end
+    props = item["properties"]
+    assert props["datetime"] is None
+    assert props["start_datetime"] <= props["end_datetime"]
+
+
+def test_an_item_without_times_gets_a_datetime(tmp_path: Path):
+    df = pd.DataFrame({"latitude": [10.0, 10.1], "longitude": [20.0, 20.2], "TEMP": [18.5, 18.7]})
+    out_dir = tmp_path / "dataset"
+    write_geoparquet(df, out_dir, [9.0, 11.0], [19.0, 21.0], units_metadata=None,
+                     alias_mapping=None, provider_metadata=None, semantic_metadata=None)
+    _, item_paths = emit_stac_collection_and_item(out_dir, df, None, provider_name="x")
+    props = json.loads(item_paths[0].read_text())["properties"]
+    assert isinstance(props["datetime"], str) and props["datetime"].endswith("Z")
+    assert "start_datetime" not in props and "end_datetime" not in props
 
 
 def test_calculate_measurement_statistics():

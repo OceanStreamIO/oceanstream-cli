@@ -284,13 +284,13 @@ def emit_stac_collection_and_item(
             if "campaign_id" in first_platform:
                 item["properties"]["campaign_id"] = first_platform["campaign_id"]
 
-        # Optional temporal properties
-        if item_interval and item_interval[0] != [None, None]:
-            start, end = item_interval[0]
-            if start:
-                item["properties"]["start_datetime"] = start
-            if end:
-                item["properties"]["end_datetime"] = end
+        # STAC requires properties.datetime: null when the Item gives both ends of its time
+        # range, otherwise a single time.
+        start, end = item_interval[0] if item_interval else (None, None)
+        if start and end:
+            item["properties"].update(datetime=None, start_datetime=start, end_datetime=end)
+        else:
+            item["properties"]["datetime"] = start or end or _iso(pd.Timestamp.now(tz="UTC"))
 
         # Add all parquets in this partition as assets
         for i, pf in enumerate(files):
