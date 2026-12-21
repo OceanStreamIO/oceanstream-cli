@@ -64,19 +64,25 @@ def fake_publish(monkeypatch: pytest.MonkeyPatch, s3: FakeS3) -> dict[str, Any]:
             addressing=os.environ.get("OCEANSTREAM_S3_ADDRESSING_STYLE"),
             **kw,
         )
+        out, cid = root_url.removeprefix(f"s3://{BUCKET}/"), kw.get("collection_id") or cruise_id
         coll = {
             "type": "Collection",
-            "id": kw.get("collection_id") or cruise_id,
+            "id": cid,
             "title": "Echosounder",
             "extent": {
                 "spatial": {"bbox": [[1.0, 2.0, 3.0, 4.0]]},
                 "temporal": {"interval": [["2026-05-01T00:00:00Z", "2026-05-01T23:00:00Z"]]},
             },
-            "links": [{"rel": "self", "href": "collection.json"}],
+            "links": [{"rel": "self", "href": "collection.json"}]
+            + [{"rel": "item", "href": f"./{d}/item.json"} for d in days or []],
         }
-        s3.objects[root_url.removeprefix(f"s3://{BUCKET}/") + "/collection.json"] = json.dumps(
-            coll
-        ).encode()
+        for d in days or []:  # as publish() writes them, with the echosounder Collection as root
+            up = [
+                {"rel": r, "href": "../collection.json"} for r in ("collection", "parent", "root")
+            ]
+            item = {"type": "Feature", "id": f"{cruise_id}_{d}", "collection": cid, "links": up}
+            s3.objects[f"{out}/{d}/item.json"] = json.dumps(item).encode()
+        s3.objects[f"{out}/collection.json"] = json.dumps(coll).encode()
         return coll
 
     monkeypatch.setattr("oceanstream.stac.publish.publish", publish)
@@ -127,6 +133,7 @@ def test_echodata_runs_day_by_day_and_resumes(
     assert s3.under(f"{out}/2026-05-01/") == [
         f"{out}/2026-05-01/Sv.zarr/.zattrs",
         f"{out}/2026-05-01/echogram.png",
+        f"{out}/2026-05-01/item.json",
     ]
     assert s3.under(f"{ROOT}/runs/r1/days/") == [f"{ROOT}/runs/r1/days/2026-05-01.done"]
 
@@ -150,6 +157,15 @@ def test_echodata_runs_day_by_day_and_resumes(
     child = _json(s3, f"{out}/collection.json")
     assert {ln["rel"]: ln["href"] for ln in child["links"]}["parent"] == "../../collection.json"
     assert (root["id"], child["id"]) == ("c1", "c1-echodata")
+    # The day's Item keeps the echosounder Collection as parent; its root is now the
+    # campaign's, as that Collection's is.
+    item = _json(s3, f"{out}/2026-05-01/item.json")
+    assert item["collection"] == "c1-echodata"
+    assert [(ln["rel"], ln["href"]) for ln in item["links"]] == [
+        ("collection", "../collection.json"),
+        ("parent", "../collection.json"),
+        ("root", "../../../collection.json"),
+    ]
     stored = _json(s3, f"{ROOT}/runs/r1/run-manifest.json")
     assert stored["status"] == "partial" and stored["inventory"]["types"]["echodata"][
         "files"
@@ -328,7 +344,16 @@ def test_geotrack_writes_licensed_stac_next_to_the_other_data(
         out = Path(output_dir) / kw["campaign_id"]
         (out / "stac" / "items").mkdir(parents=True)
         (out / "track.parquet").write_bytes(b"pq")
-        (out / "stac" / "items" / "c1-2026-05-01.json").write_text("{}")
+        (out / "stac" / "items" / "c1-2026-05-01.json").write_text(
+            json.dumps(  # the module's Item, for the Collection it names after the provider
+                {
+                    "type": "Feature",
+                    "id": "x-item-0",
+                    "collection": "x",
+                    "links": [{"rel": "collection", "href": "../collection.json"}],
+                }
+            )
+        )
         (out / "stac" / "collection.json").write_text(
             json.dumps(
                 {
@@ -381,6 +406,13 @@ def test_geotrack_writes_licensed_stac_next_to_the_other_data(
     ) in links
     assert not any(rel in ("items", "self") for rel, _ in links)
     assert ("cite-as", CITE["href"]) in links
+    item = _json(s3, f"{out}/stac/items/c1-2026-05-01.json")
+    assert item["collection"] == "c1-geotrack"
+    assert [(ln["rel"], ln["href"]) for ln in item["links"]] == [
+        ("collection", "../collection.json"),
+        ("parent", "../collection.json"),
+        ("root", "../../../../collection.json"),
+    ]
     root_links = _json(s3, f"{ROOT}/collection.json")["links"]
     assert CITE in root_links
     root = _json(s3, f"{ROOT}/collection.json")
@@ -428,6 +460,17 @@ def test_adcp_items_describe_each_processed_file(
     assert item["properties"]["oceanstream:depth_cells"] == DEPTH_CELLS
     assert item["assets"]["data"]["href"] == "../OS75_001_processed.nc"
     assert f"{ROOT}/products/adcp/OS75_001_processed.nc" in s3.objects
+    assert item["collection"] == "c1-adcp"
+    assert {ln["rel"]: ln["href"] for ln in item["links"]}["root"] == "../../../collection.json"
+
+
+def test_a_collections_items_carry_its_id() -> None:
+    # STAC requires the field of an Item with a "collection" link, which every Item here has.
+    items: list[dict[str, Any]] = [
+        {"id": "a", "properties": {"datetime": "2026-05-01T00:00:00Z"}, "links": []}
+    ]
+    coll = products.collection("c1-adcp", items, title="t", description="d", data_type="adcp")
+    assert items[0]["collection"] == coll["id"] == "c1-adcp"
 
 
 def test_the_campaign_collection_spans_its_children() -> None:

@@ -443,9 +443,38 @@ def child_collection_key(spec: IngestSpec, data_type: str) -> str:
     return f"{prefix}/{CHILD_COLLECTION.get(data_type, 'collection.json')}"
 
 
+def settle_items(ctx: Context, key: str, child: dict[str, Any], root_key: str) -> None:
+    """Point each Item of the Collection at *key* to that Collection, by id and by link, and
+    to the campaign's root. The modules write their Items for a tree of their own: the track
+    module's name a Collection after the provider, and publish() makes the echosounder
+    Collection an Item's root, as it is on MN5."""
+    here = posixpath.dirname(key)
+    for ln in child.get("links", []):
+        href = ln.get("href", "")
+        if ln.get("rel") != "item" or "://" in href or href.startswith("/"):
+            continue
+        item_key = posixpath.normpath(posixpath.join(here, href))
+        item = storage.get_json(ctx.s3, ctx.bucket, item_key)
+        if not item:
+            continue
+        at = posixpath.dirname(item_key)
+        up = posixpath.relpath(key, at)
+        links = [
+            x for x in item.get("links", []) if x.get("rel") not in ("collection", "parent", "root")
+        ]
+        links += [
+            {"rel": "collection", "href": up, "type": "application/json"},
+            {"rel": "parent", "href": up, "type": "application/json"},
+            {"rel": "root", "href": posixpath.relpath(root_key, at), "type": "application/json"},
+        ]
+        settled = {**item, "collection": child["id"], "links": links}
+        if settled != item:
+            storage.put_json(ctx.s3, ctx.bucket, item_key, settled)
+
+
 def refresh_campaign_collection(ctx: Context) -> list[str]:
     """Rebuild ``<campaign>/collection.json`` from the Collections of every kind of data, and
-    point each of those back at it."""
+    point each of those, and their Items, back at it."""
     from oceanstream.stac import products  # noqa: PLC0415
 
     spec = ctx.spec
@@ -465,6 +494,7 @@ def refresh_campaign_collection(ctx: Context) -> list[str]:
         ]
         if links != child.get("links"):
             storage.put_json(ctx.s3, ctx.bucket, key, {**child, "links": links})
+        settle_items(ctx, key, child, root_key)
     root = products.campaign_collection(
         spec.campaign_id, children, metadata=spec.stac.metadata(), public_base=spec.stac.public_base
     )

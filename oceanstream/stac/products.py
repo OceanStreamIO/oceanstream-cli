@@ -110,7 +110,10 @@ def collection(  # noqa: PLR0913
     metadata: dict[str, Any] | None = None,
     item_dir: str = "items",
 ) -> dict[str, Any]:
-    """A Collection over *items*, which are written to ``<item_dir>/<id>.json``."""
+    """A Collection over *items*, which are written to ``<item_dir>/<id>.json``. Each Item
+    gets the Collection's id: STAC requires it of an Item with a ``collection`` link."""
+    for i in items:
+        i["collection"] = collection_id
     starts = sorted(
         i["properties"].get("start_datetime") or i["properties"].get("datetime") or ""
         for i in items
