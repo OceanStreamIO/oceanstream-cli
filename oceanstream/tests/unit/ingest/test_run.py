@@ -66,7 +66,7 @@ def fake_publish(monkeypatch: pytest.MonkeyPatch, s3: FakeS3) -> dict[str, Any]:
         )
         coll = {
             "type": "Collection",
-            "id": cruise_id,
+            "id": kw.get("collection_id") or cruise_id,
             "title": "Echosounder",
             "extent": {
                 "spatial": {"bbox": [[1.0, 2.0, 3.0, 4.0]]},
@@ -135,7 +135,8 @@ def test_echodata_runs_day_by_day_and_resumes(
     ]
     assert (
         fake_publish["metadata"]["license"] == "CC-BY-4.0"
-        and fake_publish["title"] == "Campaign one"
+        and fake_publish["title"] == "Campaign one: echosounder backscatter"
+        and fake_publish["collection_id"] == "c1-echodata"
     )
     assert fake_publish["addressing"] == "virtual" and fake_publish["public_base"] == ""
     assert "OCEANSTREAM_S3_ADDRESSING_STYLE" not in os.environ
@@ -148,6 +149,7 @@ def test_echodata_runs_day_by_day_and_resumes(
     assert root["extent"]["spatial"]["bbox"] == [[1.0, 2.0, 3.0, 4.0]]
     child = _json(s3, f"{out}/collection.json")
     assert {ln["rel"]: ln["href"] for ln in child["links"]}["parent"] == "../../collection.json"
+    assert (root["id"], child["id"]) == ("c1", "c1-echodata")
     stored = _json(s3, f"{ROOT}/runs/r1/run-manifest.json")
     assert stored["status"] == "partial" and stored["inventory"]["types"]["echodata"][
         "files"

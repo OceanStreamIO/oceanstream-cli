@@ -157,13 +157,16 @@ def publish(  # noqa: PLR0912, PLR0913
     public_base: str = "",
     endpoint: str = "",
     colormap: str = "ocean_r",
+    collection_id: str = "",
 ) -> dict[str, Any]:
     """Write Items for *days* (none: only rebuild the Collection); returns the Collection.
 
     *root_url* is the products root, e.g. ``s3://bucket/hpc/products/<cruise>``.
     *metrics* maps a day to the job's accounting, stored in its Item. *assets*
     adds Collection assets as ``key -> href``. *colormap* names echograms whose
-    file names carry none.
+    file names carry none. *collection_id* names the Collection and its Items'
+    ``collection`` (default: *cruise_id*); a Collection below the campaign's own, as
+    the ingest writes, needs an id of its own.
     """
     import fsspec  # noqa: PLC0415 - optional dependency
 
@@ -173,6 +176,7 @@ def publish(  # noqa: PLR0912, PLR0913
     scheme = root_url.split("://", 1)[0] + "://" if "://" in root_url else ""
     public = public_base.rstrip("/")
     metrics = metrics or {}
+    cid = collection_id or cruise_id
 
     for day in days or []:
         if not fs.exists(f"{root}/{day}"):
@@ -194,7 +198,7 @@ def publish(  # noqa: PLR0912, PLR0913
             props["processing:lineage"] = lineage
         item = build_day_item(
             f"{scheme}{root}/{day}", cruise_id, storage_options=so, properties=props,
-            default_colormap=colormap,
+            default_colormap=colormap, collection_id=cid,
             self_href=f"{public}/{day}/{ITEM_FILENAME}" if public else None,
         )
         write_json(fs, f"{root}/{day}/{ITEM_FILENAME}", item)
@@ -225,7 +229,7 @@ def publish(  # noqa: PLR0912, PLR0913
     if children:
         meta["links"] = [*meta.get("links", []), *children]
     coll = build_collection(
-        items, cruise_id, extra_assets=extra or None,
+        items, cid, extra_assets=extra or None,
         self_href=f"{public}/{COLLECTION_FILENAME}" if public else None, metadata=meta or None,
     )
     write_json(fs, old_path, coll)

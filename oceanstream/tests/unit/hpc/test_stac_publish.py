@@ -61,6 +61,17 @@ def test_a_child_collection_is_linked_on_every_rebuild(tmp_path: Path) -> None:
                              "type": "application/json", "title": "X ancillary sensor data"}]
         assert coll["summaries"]["oceanstream:days"] == ["2022-06-21", "2022-06-22"]
 
+
+def test_a_collection_id_names_the_collection_and_its_items(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    assert publish(str(root), "X", nasc_export=False)["id"] == "X"  # MN5: the cruise's own
+    # The ingest's echosounder Collection sits below the campaign's, so it needs another id.
+    coll = publish(str(root), "X", ["2022-06-21"], collection_id="X-echodata", nasc_export=False)
+    item = json.loads((root / "2022-06-21" / "item.json").read_text())
+    assert coll["id"] == "X-echodata" and item["collection"] == "X-echodata"
+    assert item["id"] == "X_2022-06-21"
+
+
 def _store(root: Path, name: str, attrs: dict, v2: bool = False) -> None:
     store = root / name
     store.mkdir(parents=True)

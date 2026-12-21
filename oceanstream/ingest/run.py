@@ -415,9 +415,10 @@ def run_echodata(ctx: Context) -> None:
             done,
             run_id=spec.run_id,
             metadata=spec.stac.metadata(),
-            title=spec.stac.title or spec.campaign_id,
+            title=f"{spec.stac.title or spec.campaign_id}: echosounder backscatter",
             public_base=_public_products_base(spec),
             endpoint=spec.storage.endpoint,
+            collection_id=f"{spec.campaign_id}-echodata",  # the campaign's own id is the root's
         )
     events.emit("stac", part="echodata", days=len(done))
 
