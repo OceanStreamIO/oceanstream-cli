@@ -350,6 +350,39 @@ def _clean_echodata_encoding(ed) -> None:
         node.dataset = ds
 
 
+def _strings_as_objects(ed) -> list[str]:
+    """Hold a combined EchoData's text variables as Python ``str`` objects again.
+
+    zarr 3.4 reads variable-length strings back as numpy's ``StringDType``, while xarray 2026.7
+    declares them ``object`` and marks them as strings. Combining the day's lazily opened files
+    drops that mark, so the write makes xarray infer a type from the values, and it fails with
+    "infer_type must be called on a dtype=object array" (``transmit_type`` on TPOS 2023 EK80
+    days). Loads only those variables, which xarray would load to infer their type anyway.
+    Returns the variables it changed.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    changed = []
+    tree = ed._tree
+    for group_path in tree.groups:
+        node = tree[group_path] if group_path != "/" else tree
+        ds = node.to_dataset(inherit=False)
+        coords, data = {}, {}
+        for name in [*ds.data_vars, *ds.coords]:
+            var = ds[name]
+            if var.dtype.kind != "O":
+                continue
+            values = np.asarray(var.values)
+            if values.dtype.kind == "T":
+                (coords if name in ds.coords else data)[name] = var.copy(data=values.astype(object))
+        if coords or data:
+            node.dataset = ds.assign_coords(coords).assign(data)
+            changed += [f"{group_path.rstrip('/')}/{name}" for name in [*coords, *data]]
+    if changed:
+        logger.info("  Text held as Python str for the write: %s", ", ".join(changed))
+    return changed
+
+
 def download_all_raw_files(
     files_list: list[tuple[str, dict]],
     cfg: PipelineConfig,
@@ -984,6 +1017,7 @@ def combine_echodata_day(
             logger.info("  %d files share one set of filters: calibrated as one", len(members))
         combined_zarr = str(echodata_dir / f"{day_key}--{category}--combined{suffix}.zarr")
         logger.info("  Saving combined EchoData: %s", combined_zarr)
+        _strings_as_objects(ed_combined)
         _clean_echodata_encoding(ed_combined)
         ed_combined.to_zarr(combined_zarr, overwrite=True)
         outputs.append(combined_zarr)
