@@ -65,6 +65,11 @@ class FakeS3:
         self.objects[Key] = Body
         return {}
 
+    def delete_object(self, Bucket: str, Key: str) -> dict[str, Any]:  # noqa: N803
+        assert Bucket == BUCKET
+        self.objects.pop(Key, None)
+        return {}
+
     def under(self, prefix: str) -> list[str]:
         return sorted(k for k in self.objects if k.startswith(prefix))
 

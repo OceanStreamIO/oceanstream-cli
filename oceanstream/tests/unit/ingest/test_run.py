@@ -464,6 +464,101 @@ def test_adcp_items_describe_each_processed_file(
     assert {ln["rel"]: ln["href"] for ln in item["links"]}["root"] == "../../../collection.json"
 
 
+def _track_converter(parquet: str | None) -> Any:
+    """A stand-in for the track converter: one Parquet file at *parquet* (none: no data), and
+    a Collection with one Item."""
+
+    def convert(provider: Any, input_source: Path, output_dir: str, **kw: Any) -> None:
+        out = Path(output_dir) / kw["campaign_id"]
+        (out / "stac" / "items").mkdir(parents=True)
+        if parquet:
+            (out / parquet).parent.mkdir(parents=True, exist_ok=True)
+            (out / parquet).write_bytes(b"pq")
+        (out / "stac" / "items" / "item-0.json").write_text(
+            json.dumps({"type": "Feature", "id": "x-item-0", "collection": "x", "links": []})
+        )
+        (out / "stac" / "collection.json").write_text(
+            json.dumps({"type": "Collection", "id": "x", "description": "Position", "links": []})
+        )
+
+    return convert
+
+
+def test_a_track_rerun_replaces_the_files_of_the_run_before(
+    tmp_path: Path, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = f"{ROOT}/products/geotrack"
+    kept = {  # the raw file, the other kinds of data and the records of earlier runs
+        f"{ROOT}/raw/geotrack/track.csv": b"time,lat,lon\n",
+        f"{ROOT}/products/echodata/2026-05-01/mvbs.nc": b"nc",
+        f"{ROOT}/runs/r0/run-manifest.json": b"{}",
+    }
+    stale = {  # the run before: its Parquet named at random, and an Item this run does not write
+        f"{out}/lat_bin=lat_0_2/lon_bin=lon_0_2/1a2b-0.parquet": b"old",
+        f"{out}/stac/items/item-1.json": b"{}",
+    }
+    s3.objects.update({**kept, **stale, f"{out}/stac/items/item-0.json": b"{}"})
+    monkeypatch.setattr(
+        "oceanstream.geotrack.processor.convert",
+        _track_converter("lat_bin=lat_0_2/lon_bin=lon_0_2/3c4d-0.parquet"),
+    )
+    manifest = ingest_run.run(make_spec("geotrack", {"provider": "generic"}), tmp_path, s3=s3)
+
+    assert manifest["status"] == "succeeded", manifest["error"]
+    assert s3.under(out) == [
+        f"{out}/lat_bin=lat_0_2/lon_bin=lon_0_2/3c4d-0.parquet",
+        f"{out}/stac/collection.json",
+        f"{out}/stac/items/item-0.json",
+    ]
+    assert manifest["parts"][0]["removed"] == len(stale)
+    assert all(s3.objects.get(key) == data for key, data in kept.items())
+
+
+def test_a_failed_track_run_leaves_the_products_of_the_run_before(
+    tmp_path: Path, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = f"{ROOT}/products/geotrack"
+    before = {f"{out}/lat_bin=lat_0_2/lon_bin=lon_0_2/1a2b-0.parquet": b"old"}
+    s3.objects.update({f"{ROOT}/raw/geotrack/track.csv": b"time,lat,lon\n", **before})
+    monkeypatch.setattr("oceanstream.geotrack.processor.convert", _track_converter(None))
+    manifest = ingest_run.run(make_spec("geotrack", {"provider": "generic"}), tmp_path, s3=s3)
+
+    assert manifest["status"] == "failed" and "wrote no data" in manifest["error"]
+    assert {key: s3.objects[key] for key in s3.under(out)} == before
+
+
+def test_an_adcp_rerun_drops_the_products_of_raw_files_now_gone(
+    tmp_path: Path, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    np = pytest.importorskip("numpy")
+    xr = pytest.importorskip("xarray")
+    out = f"{ROOT}/products/adcp"
+    stale = {  # the products of a raw file that was removed
+        f"{out}/OS75_000_processed.nc": b"nc",
+        f"{out}/items/c1-adcp-OS75_000.json": b"{}",
+    }
+    s3.objects.update({f"{ROOT}/raw/adcp/OS75_001.raw": RDI, **stale})
+
+    def process(provider: Any, input_dir: Path, output_dir: Path, **_: Any) -> None:
+        output_dir.mkdir(parents=True)
+        times = np.array(["2026-05-01T00:00", "2026-05-01T00:02"], dtype="datetime64[ns]")
+        xr.Dataset(
+            {"u": (("time", "depth_cell"), np.zeros((times.size, DEPTH_CELLS)))},
+            coords={"time": times},
+        ).to_netcdf(output_dir / "OS75_001_processed.nc")
+
+    monkeypatch.setattr("oceanstream.adcp.process", process)
+    manifest = ingest_run.run(make_spec("adcp"), tmp_path, s3=s3)
+
+    assert manifest["status"] == "succeeded", manifest["error"]
+    assert s3.under(out) == [
+        f"{out}/OS75_001_processed.nc",
+        f"{out}/collection.json",
+        f"{out}/items/c1-adcp-OS75_001.json",
+    ]
+    assert manifest["parts"][0]["removed"] == len(stale)
+
+
 def test_a_collections_items_carry_its_id() -> None:
     # STAC requires the field of an Item with a "collection" link, which every Item here has.
     items: list[dict[str, Any]] = [

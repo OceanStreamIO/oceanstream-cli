@@ -98,20 +98,45 @@ def download(  # noqa: PLR0913
         return sum(pool.map(one, keys))
 
 
+def _tree(local: Path, prefix: str) -> list[tuple[Path, str]]:
+    """Every file under *local*, with its key under *prefix*."""
+    prefix = prefix.rstrip("/")
+    files = sorted(p for p in Path(local).rglob("*") if p.is_file())
+    return [(p, f"{prefix}/{p.relative_to(local).as_posix()}") for p in files]
+
+
 def upload_tree(
     s3: Any, bucket: str, local: Path, prefix: str, workers: int = 16
 ) -> tuple[int, int]:
     """Upload every file under *local* to *prefix*/<relative path>; returns (files, bytes)."""
-    files = sorted(p for p in Path(local).rglob("*") if p.is_file())
-    prefix = prefix.rstrip("/")
+    files = _tree(local, prefix)
 
-    def one(path: Path) -> int:
-        s3.upload_file(str(path), bucket, f"{prefix}/{path.relative_to(local).as_posix()}")
+    def one(file: tuple[Path, str]) -> int:
+        path, key = file
+        s3.upload_file(str(path), bucket, key)
         return path.stat().st_size
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         sizes = list(pool.map(one, files))
     return len(files), sum(sizes)
+
+
+def remove_others(
+    s3: Any, bucket: str, prefix: str, keep: set[str], workers: int = 16
+) -> int:
+    """Delete every object under *prefix*/ whose key is not in *keep*; returns how many."""
+    stale = [key for key, _ in iter_objects(s3, bucket, prefix) if key not in keep]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(lambda key: s3.delete_object(Bucket=bucket, Key=key), stale))
+    return len(stale)
+
+
+def replace_tree(s3: Any, bucket: str, local: Path, prefix: str) -> tuple[int, int, int]:
+    """Upload *local* to *prefix*, then delete what an earlier run left there that this one did
+    not write, so the folder holds this run's output only. Returns (files, bytes, removed)."""
+    files, size = upload_tree(s3, bucket, local, prefix)
+    removed = remove_others(s3, bucket, prefix, {key for _, key in _tree(local, prefix)})
+    return files, size, removed
 
 
 def get_json(s3: Any, bucket: str, key: str) -> dict[str, Any] | None:

@@ -7,8 +7,10 @@ they were made. A finished day leaves ``runs/<run>/days/<day>.done``: a restarte
 
 Track, ADCP and multibeam data are processed with their modules into local scratch (multibeam
 a day at a time, with the previous day's last file for pings past midnight) and uploaded at
-the end. The campaign's root Collection is then rebuilt from the Collections of every kind of
-data it has.
+the end. Track and ADCP runs rebuild their products from every raw file, so their upload also
+removes what an earlier run left in the products folder; echosounder and multibeam runs may
+cover some days only, and keep the other days' products. The campaign's root Collection is then
+rebuilt from the Collections of every kind of data it has.
 """
 
 from __future__ import annotations
@@ -199,9 +201,11 @@ def run_geotrack(ctx: Context) -> None:
     coll = result / CHILD_COLLECTION["geotrack"]
     if coll.exists():
         finish_geotrack_collection(coll, spec)
-    files, size = storage.upload_tree(ctx.s3, ctx.bucket, result, spec.output_prefix)
-    events.emit("upload", part="all", files=files, bytes=size)
-    ctx.part("all", "ok", provider=provider.name)
+    # The run rebuilds the whole track dataset from every raw file, and the converter names its
+    # Parquet files at random: an earlier run's files would stay beside these and be read again.
+    files, size, removed = storage.replace_tree(ctx.s3, ctx.bucket, result, spec.output_prefix)
+    events.emit("upload", part="all", files=files, bytes=size, removed=removed)
+    ctx.part("all", "ok", provider=provider.name, removed=removed)
 
 
 # ── ADCP ──────────────────────────────────────────────────────────────────────
@@ -236,9 +240,10 @@ def run_adcp(ctx: Context) -> None:
         raise IngestError("The ADCP processing wrote no files; see the log above for the reason")
     coll, items = products.adcp_collection(out, spec.campaign_id, metadata=spec.stac.metadata())
     products.write(out, coll, items)
-    files, size = storage.upload_tree(ctx.s3, ctx.bucket, out, spec.output_prefix)
-    events.emit("upload", part="all", files=files, bytes=size)
-    ctx.part("all", "ok", files=len(items))
+    # Rebuilt from every raw file: a product whose raw file is gone goes too.
+    files, size, removed = storage.replace_tree(ctx.s3, ctx.bucket, out, spec.output_prefix)
+    events.emit("upload", part="all", files=files, bytes=size, removed=removed)
+    ctx.part("all", "ok", files=len(items), removed=removed)
 
 
 # ── Multibeam ─────────────────────────────────────────────────────────────────
