@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import subprocess
@@ -183,6 +184,109 @@ def test_echodata_runs_day_by_day_and_resumes(
         "reason": "done in an earlier attempt of this run",
     }
     assert fake_publish["days"] == ["2026-05-01", "2026-05-03"]
+
+
+def _track_data(s3: FakeS3, rows: list[tuple[str, str]]) -> None:
+    """The campaign's processed track data: (platform_id, time) rows over two partitions whose
+    files share a name, as the converter writes them, beside its STAC and tiles."""
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    out = f"{ROOT}/products/geotrack"
+    parts = ("lat_bin=lat_0_2/lon_bin=lon_0_2", "lat_bin=lat_2_4/lon_bin=lon_0_2")
+    for i, part in enumerate(parts):
+        mine = rows[i::2]
+        buf = io.BytesIO()
+        pd.DataFrame(
+            {
+                "time": pd.to_datetime([t for _, t in mine], utc=True),
+                "latitude": [1.0 + i] * len(mine),
+                "longitude": [2.0] * len(mine),
+                "platform_id": [p for p, _ in mine],
+            }
+        ).to_parquet(buf, index=False)
+        s3.objects[f"{out}/{part}/9f8e-0.parquet"] = buf.getvalue()
+    s3.objects[f"{out}/stac/collection.json"] = b"{}"
+    s3.objects[f"{out}/tiles/track.pmtiles"] = b"pm"
+
+
+def test_echodata_takes_positions_from_the_campaigns_track_data(
+    tmp_path: Path, s3: FakeS3, fake_publish: dict[str, Any]
+) -> None:
+    pd = pytest.importorskip("pandas")
+    _echo_bucket(s3)
+    _track_data(
+        s3,
+        [
+            ("sd1", "2026-04-30T21:00Z"),  # more than two hours before the first day
+            ("sd1", "2026-04-30T23:00Z"),
+            ("sd1", "2026-05-01T06:00Z"),
+            ("sd2", "2026-05-01T07:00Z"),  # another platform
+            ("sd1", "2026-05-01T18:00Z"),
+            ("sd1", "2026-05-02T01:00Z"),
+            ("sd1", "2026-05-02T12:00Z"),
+            ("sd2", "2026-05-03T10:00Z"),
+        ],
+    )
+    pipeline, calls = _pipeline()
+    seen: dict[str, list[str]] = {}
+
+    def runner(
+        cmd: list[str], cwd: str, env: dict[str, str], check: bool
+    ) -> subprocess.CompletedProcess[Any]:
+        if "--gps-dir" in cmd:
+            track = pd.read_parquet(Path(cmd[cmd.index("--gps-dir") + 1]) / "track.parquet")
+            seen[cmd[cmd.index("--start-date") + 1]] = [
+                t.strftime("%m-%dT%H") for t in track["time"]
+            ]
+        return pipeline(cmd, cwd, env, check)
+
+    spec = make_spec("echodata", {"positions": "track", "track_platform": "sd1"})
+    manifest = ingest_run.run(spec, tmp_path, s3=s3, code=tmp_path, runner=runner)
+
+    assert manifest["status"] == "succeeded", manifest["error"]
+    assert seen == {  # the day and two hours either side, for sd1 only
+        "2026-05-01": ["04-30T23", "05-01T06", "05-01T18", "05-02T01"],
+        "2026-05-02": ["05-02T01", "05-02T12"],
+    }
+    assert "--gps-dir" not in calls[2][1]  # no sd1 point on 3 May: the files' own positions
+    assert [(p["part"], p["positions"], p["track_points"]) for p in manifest["parts"]] == [
+        ("2026-05-01", "track", 2),
+        ("2026-05-02", "track", 2),
+        ("2026-05-03", "missing", 0),
+    ]
+    assert not (tmp_path / "gps").exists() or not any((tmp_path / "gps").iterdir())
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"positions": "track"}, "holds 2 platforms (sd1, sd2): name the one"),
+        ({"positions": "track", "track_platform": "sd9"}, "no platform 'sd9'; it has sd1, sd2"),
+    ],
+)
+def test_track_positions_need_one_known_platform(
+    tmp_path: Path, s3: FakeS3, options: dict[str, Any], message: str
+) -> None:
+    _echo_bucket(s3)
+    _track_data(s3, [("sd1", "2026-05-01T06:00Z"), ("sd2", "2026-05-01T07:00Z")])
+    runner, calls = _pipeline()
+    manifest = ingest_run.run(
+        make_spec("echodata", options), tmp_path, s3=s3, code=tmp_path, runner=runner
+    )
+    assert manifest["status"] == "failed" and message in manifest["error"]
+    assert calls == []
+
+
+def test_track_positions_need_processed_track_data(tmp_path: Path, s3: FakeS3) -> None:
+    _echo_bucket(s3)
+    s3.objects[f"{ROOT}/raw/geotrack/track.csv"] = b"time,lat,lon\n"  # not processed yet
+    runner, calls = _pipeline()
+    manifest = ingest_run.run(
+        make_spec("echodata", {"positions": "track"}), tmp_path, s3=s3, code=tmp_path,
+        runner=runner,
+    )
+    assert manifest["status"] == "failed" and "no processed track data" in manifest["error"]
+    assert calls == []
 
 
 def test_a_public_campaign_gets_public_links(

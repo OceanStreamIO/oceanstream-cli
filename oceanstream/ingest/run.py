@@ -4,6 +4,8 @@ Echosounder days are processed one at a time with the same per-day step as on th
 (``hpc.node.run_day``: ``process_from_raw.py`` into local scratch), then pushed to
 ``<output>/<day>/`` and catalogued with ``stac.publish``, so products look the same wherever
 they were made. A finished day leaves ``runs/<run>/days/<day>.done``: a restarted Job skips it.
+Positions come from the raw files, or from the campaign's processed track data when the spec
+says so (``positions: track``), passed to the pipeline a day at a time as ``--gps-dir``.
 
 Track, ADCP and multibeam data are processed with their modules into local scratch (multibeam
 a day at a time, with the previous day's last file for pings past midnight) and uploaded at
@@ -27,11 +29,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import events, storage
 from .scan import day_of, kind_of, magic, scan
 from .spec import DATA_TYPES, EchodataOptions, IngestSpec
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 RUN_SCHEMA = "oceanstream.ingest-run/v1"
 # Where each kind of data keeps its Collection, under its products prefix.
@@ -347,7 +352,75 @@ def pipeline_args(opts: EchodataOptions) -> list[str]:
     return [*args, *opts.pipeline_args]
 
 
-def run_echodata(ctx: Context) -> None:
+# The track module's folders that hold no positions
+TRACK_EXTRAS = ("stac/", "tiles/", "heatmaps/")
+# Positions kept on either side of a day, as process_from_raw.py keeps them
+TRACK_MARGIN_HOURS = 2
+
+
+def track_positions(ctx: Context, platform: str) -> pd.DataFrame:
+    """time (UTC), latitude and longitude of the campaign's processed track data, for
+    *platform* (its ``platform_id``; empty: the only one there is)."""
+    import pandas as pd  # noqa: PLC0415
+    import pyarrow.parquet as pq  # noqa: PLC0415
+
+    prefix = f"{ctx.spec.campaign_prefix}/products/geotrack"
+    keys = [
+        k
+        for k, _ in storage.iter_objects(ctx.s3, ctx.bucket, prefix)
+        if k.endswith(".parquet") and not k[len(prefix) + 1 :].startswith(TRACK_EXTRAS)
+    ]
+    if not keys:
+        raise IngestError(
+            "The campaign has no processed track data to take positions from: process its "
+            "track files first, or take the positions from the echosounder files"
+        )
+    dest = ctx.work / "track"
+    storage.download(ctx.s3, ctx.bucket, keys, dest, strip=prefix)
+    wanted = ("time", "latitude", "longitude", "platform_id")
+    frames = [
+        pq.read_table(p, columns=[c for c in wanted if c in pq.read_schema(p).names]).to_pandas()
+        for p in sorted(dest.rglob("*.parquet"))
+    ]
+    shutil.rmtree(dest, ignore_errors=True)
+    df = pd.concat(frames, ignore_index=True)
+    missing = sorted({"time", "latitude", "longitude"} - set(df.columns))
+    if missing:
+        raise IngestError(f"The track data has no {', '.join(missing)} column")
+    names = sorted(df["platform_id"].dropna().astype(str).unique()) if "platform_id" in df else []
+    if platform:
+        if platform not in names:
+            raise IngestError(
+                f"The track data has no platform {platform!r}; it has "
+                f"{', '.join(names) if names else 'no platform names'}"
+            )
+        df = df[df["platform_id"].astype(str) == platform]
+    elif len(names) > 1:
+        raise IngestError(
+            f"The track data holds {len(names)} platforms ({', '.join(names)}): name the one "
+            "that carried the echosounder"
+        )
+    df = df[["time", "latitude", "longitude"]].assign(time=pd.to_datetime(df["time"], utc=True))
+    return df.dropna().sort_values("time").drop_duplicates("time").reset_index(drop=True)
+
+
+def day_positions(track: pd.DataFrame, day: str, dest: Path) -> int:
+    """Write the track's positions around *day* to *dest*/track.parquet, for the pipeline's
+    ``--gps-dir``; returns how many fall inside the day (none: nothing is written)."""
+    import pandas as pd  # noqa: PLC0415
+
+    start = pd.Timestamp(day, tz="UTC")
+    end = start + pd.Timedelta(days=1)
+    inside = int(((track["time"] >= start) & (track["time"] < end)).sum())
+    if inside:
+        margin = pd.Timedelta(hours=TRACK_MARGIN_HOURS)
+        near = track[(track["time"] >= start - margin) & (track["time"] < end + margin)]
+        dest.mkdir(parents=True, exist_ok=True)
+        near.to_parquet(dest / "track.parquet", index=False)
+    return inside
+
+
+def run_echodata(ctx: Context) -> None:  # noqa: PLR0915
     from oceanstream.hpc.node import NO_PRODUCTS, DayRun, run_day  # noqa: PLC0415
 
     spec, opts = ctx.spec, ctx.spec.typed_options
@@ -364,6 +437,7 @@ def run_echodata(ctx: Context) -> None:
             "name the days in the options"
         )
     code = ctx.code_dir or code_dir()
+    track = track_positions(ctx, opts.track_platform) if opts.positions == "track" else None
     done: list[str] = []
     for day in days:
         marker = f"{spec.run_prefix()}/days/{day}.done"
@@ -388,12 +462,23 @@ def run_echodata(ctx: Context) -> None:
             dask_workers=opts.dask_workers,
             dask_memory=opts.dask_memory,
         )
+        args: list[str] = pipeline_args(opts)
+        where: dict[str, Any] = {}
+        gps = ctx.work / "gps" / day
+        if track is not None:
+            # A day with no track points keeps the files' own positions (often none): the
+            # pipeline would otherwise extend the nearest day's track over it.
+            points = day_positions(track, day, gps)
+            where = {"positions": "track" if points else "missing", "track_points": points}
+            if points:
+                args = [*args, "--gps-dir", str(gps)]
         events.emit("stage", part=day, files=len(day_keys))
         storage.download(ctx.s3, ctx.bucket, day_keys, run.raw_dir)
         try:
-            rc = run_day(run, pipeline_args(opts), runner=ctx.runner)
+            rc = run_day(run, args, runner=ctx.runner)
         finally:
             shutil.rmtree(run.raw_dir, ignore_errors=True)
+            shutil.rmtree(gps, ignore_errors=True)
         products_dir = run.products_root / run.container / day
         if rc == 0 and products_dir.is_dir():
             files, size = storage.upload_tree(
@@ -402,12 +487,12 @@ def run_echodata(ctx: Context) -> None:
             shutil.rmtree(products_dir, ignore_errors=True)
             ctx.s3.put_object(Bucket=ctx.bucket, Key=marker, Body=_now().encode())
             events.emit("upload", part=day, files=files, bytes=size)
-            ctx.part(day, "ok")
+            ctx.part(day, "ok", **where)
             done.append(day)
         elif rc == NO_PRODUCTS:
-            ctx.part(day, "no-products")
+            ctx.part(day, "no-products", **where)
         else:
-            ctx.part(day, "failed", exit_code=rc)
+            ctx.part(day, "failed", exit_code=rc, **where)
     if not done:
         raise IngestError("No day produced products; see the pipeline log above")
 

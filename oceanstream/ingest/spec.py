@@ -50,6 +50,9 @@ RESERVED_FLAGS = frozenset(
         "--waveform-mode",
         "--encode-mode",
         "--expected-categories",
+        "--gps-dir",  # positions: the run passes the campaign's track data
+        "--gps-container",
+        "--gps-blob-path",
     }
 )
 
@@ -153,11 +156,28 @@ class EchodataOptions(BaseModel):
     dask_workers: int = Field(default=2, ge=1, le=64)
     dask_memory: str = "20GB"
     pipeline_args: list[str] = Field(default_factory=list)
+    # Where the pings' positions come from: the raw files' own GPS, or the campaign's processed
+    # track data, for platforms whose echosounder files carry none (a Saildrone's, for one).
+    positions: Literal["files", "track"] = "files"
+    track_platform: str = ""  # the track data's platform_id; needed when it holds several
 
     @field_validator("days")
     @classmethod
     def _check_days(cls, v: list[str]) -> list[str]:
         return _days(v)
+
+    @field_validator("track_platform")
+    @classmethod
+    def _platform_name(cls, v: str) -> str:
+        if v and not NAME_RE.match(v):
+            raise ValueError(f"not a platform name: {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _platform_needs_track(self) -> EchodataOptions:
+        if self.track_platform and self.positions != "track":
+            raise ValueError("track_platform is used only with positions 'track'")
+        return self
 
     @field_validator("pipeline_args")
     @classmethod

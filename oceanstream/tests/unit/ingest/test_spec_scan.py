@@ -39,6 +39,10 @@ def test_a_spec_loads_and_keeps_its_schema_name(tmp_path: Path) -> None:
         ({"options": {"pipeline_args": ["--s3-bucket=elsewhere"]}}, "sets these itself"),
         ({"options": {"days": ["1 May"]}}, "YYYY-MM-DD"),
         ({"options": {"unknown": 1}}, "Extra inputs"),
+        ({"options": {"pipeline_args": ["--gps-dir", "/data"]}}, "sets these itself"),
+        ({"options": {"positions": "nmea"}}, "'files' or 'track'"),
+        ({"options": {"track_platform": "sd1033"}}, "only with positions 'track'"),
+        ({"options": {"positions": "track", "track_platform": "sd 1033"}}, "not a platform"),
         ({"storage": {"endpoint": "s3.example.org", "bucket": BUCKET}}, "must be an http"),
     ],
 )
